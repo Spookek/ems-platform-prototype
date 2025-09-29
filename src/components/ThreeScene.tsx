@@ -26,16 +26,19 @@ export default function ThreeScene(): React.ReactElement {
     const camera = new THREE.PerspectiveCamera(
       45,
       container.clientWidth / container.clientHeight,
-      0.1,
+      0.01,
       1000
     );
     camera.position.set(10, 8, 12);
 
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.08;
-    controls.minDistance = 3;
-    controls.maxDistance = 80;
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+  // default lock pan (UI toggles this) — pan disabled so right-drag doesn't move the target by default
+  (controls as any).enablePan = false;
+  // allow zooming much closer to the subject
+  controls.minDistance = 0.5;
+  controls.maxDistance = 80;
 
     // Lights
     const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 0.8);
@@ -271,6 +274,16 @@ export default function ThreeScene(): React.ReactElement {
           }
           window.addEventListener('ems-set-cut-radius', onCutRadius as EventListener);
           (cleanupFns => cleanupFns.push(() => window.removeEventListener('ems-set-cut-radius', onCutRadius as EventListener)))(cleanupCallbacks);
+
+          // Listen for pan lock toggle from UI
+          function onPanLock(e: Event) {
+            const detail = (e as CustomEvent).detail as { locked: boolean } | undefined;
+            if (!detail) return;
+            // enablePan should be the inverse of locked
+            (controls as any).enablePan = !detail.locked;
+          }
+          window.addEventListener('ems-set-pan-locked', onPanLock as EventListener);
+          (cleanupFns => cleanupFns.push(() => window.removeEventListener('ems-set-pan-locked', onPanLock as EventListener)))(cleanupCallbacks);
         } catch (e) {
           // eslint-disable-next-line no-console
           console.warn("Could not set pivot to individual_floors center:", e);
@@ -284,6 +297,62 @@ export default function ThreeScene(): React.ReactElement {
         }
         window.addEventListener("ems-set-city-opacity", onCityOpacity as EventListener);
 
+        // Listen for city white toggle events
+        // We'll store original material colors/maps so we can restore on toggle
+        const originalMaterialStates: WeakMap<THREE.Material, any> = new WeakMap();
+        const setCityWhite = (on: boolean) => {
+          city.traverse((obj) => {
+            const mesh = obj as THREE.Mesh;
+            if ((mesh as any).isMesh) {
+              const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+              const mats = Array.isArray(mat) ? mat : mat ? [mat] : [];
+              mats.forEach((m) => {
+                const anyM = m as any;
+                if (!originalMaterialStates.has(anyM)) {
+                  // store original fields we will modify
+                  originalMaterialStates.set(anyM, {
+                    color: anyM.color ? anyM.color.clone() : null,
+                    map: anyM.map ?? null,
+                    emissive: anyM.emissive ? anyM.emissive.clone() : null,
+                    envMap: anyM.envMap ?? null,
+                    metalness: typeof anyM.metalness === 'number' ? anyM.metalness : null,
+                    roughness: typeof anyM.roughness === 'number' ? anyM.roughness : null,
+                  });
+                }
+                if (on) {
+                  // Apply flat white: remove textures (keep normal/emissive subtlety optionally)
+                  if (anyM.color && anyM.color.isColor) anyM.color.set(0xffffff);
+                  if (anyM.map) anyM.map = null;
+                  if (anyM.emissive && anyM.emissive.isColor) anyM.emissive.set(0x000000);
+                  if (typeof anyM.metalness === 'number') anyM.metalness = 0.0;
+                  if (typeof anyM.roughness === 'number') anyM.roughness = 1.0;
+                  anyM.needsUpdate = true;
+                } else {
+                  // restore
+                  const orig = originalMaterialStates.get(anyM);
+                  if (orig) {
+                    if (orig.color && anyM.color && anyM.color.isColor) anyM.color.copy(orig.color);
+                    if (orig.map !== undefined) anyM.map = orig.map;
+                    if (orig.emissive && anyM.emissive && anyM.emissive.isColor) anyM.emissive.copy(orig.emissive);
+                    if (orig.envMap !== undefined) anyM.envMap = orig.envMap;
+                    if (orig.metalness !== null && typeof anyM.metalness === 'number') anyM.metalness = orig.metalness;
+                    if (orig.roughness !== null && typeof anyM.roughness === 'number') anyM.roughness = orig.roughness;
+                    anyM.needsUpdate = true;
+                  }
+                }
+              });
+            }
+          });
+        };
+
+        function onCityWhiteEvent(e: Event) {
+          const detail = (e as CustomEvent).detail as { on: boolean } | undefined;
+          if (!detail) return;
+          setCityWhite(!!detail.on);
+        }
+        window.addEventListener("ems-set-city-white", onCityWhiteEvent as EventListener);
+        // attach cleanup
+        (cleanupFns => cleanupFns.push(() => window.removeEventListener('ems-set-city-white', onCityWhiteEvent as EventListener)))(cleanupCallbacks);
         // Attach cleanup for this listener
         (cleanupFns => cleanupFns.push(() => window.removeEventListener("ems-set-city-opacity", onCityOpacity as EventListener)))(cleanupCallbacks);
       })

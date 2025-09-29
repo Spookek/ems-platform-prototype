@@ -32,7 +32,15 @@ export default function OverlayPanel(): React.ReactElement {
   const [activeAlerts, setActiveAlerts] = useState<Record<string, string>>({});
   const [simulateIssue, setSimulateIssue] = useState(false);
   const [cityOpacity, setCityOpacity] = useState(1);
-  const [cutRadius, setCutRadius] = useState(40);
+  const [cityGrey, setCityGrey] = useState(false);
+    const [cityWhite, setCityWhite] = useState(true); // default to white style per request
+    const [cutRadius, setCutRadius] = useState(55); // default reveal cutout radius to 55px
+  const [panLocked, setPanLocked] = useState(true);
+
+  // ensure ThreeScene knows the initial pan lock state
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('ems-set-pan-locked', { detail: { locked: panLocked } }));
+  }, []);
 
   // emit aggregated HVAC power to 3D
   useEffect(() => {
@@ -70,6 +78,16 @@ export default function OverlayPanel(): React.ReactElement {
   useEffect(() => {
     window.dispatchEvent(new CustomEvent("ems-set-cut-radius", { detail: { value: cutRadius } }));
   }, [cutRadius]);
+
+  // push city grey toggle
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent("ems-set-city-grey", { detail: { on: cityGrey } }));
+  }, [cityGrey]);
+
+  // push city white toggle
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent("ems-set-city-white", { detail: { on: cityWhite } }));
+  }, [cityWhite]);
 
   function toggleSystem(id: string) {
     setSystems((prev) => prev.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s)));
@@ -180,6 +198,46 @@ export default function OverlayPanel(): React.ReactElement {
 
       <div style={{ marginTop: 12, display: "flex", alignItems: "center", gap: 8 }}>
         <label style={{ fontSize: 13, marginRight: 8 }}>Alerts</label>
+      {/* Bottom center control panel for city style, pan lock and cutout radius */}
+      <div style={{ position: 'fixed', left: '50%', transform: 'translateX(-50%)', bottom: 18, zIndex: 45 }}>
+        <div style={{ background: 'rgba(255,255,255,0.96)', boxShadow: '0 8px 20px rgba(2,6,23,0.08)', borderRadius: 12, padding: 12, display: 'flex', gap: 12, alignItems: 'center', minWidth: 420 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>City style</div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              {/* <button onClick={() => setCityGrey((v) => !v)} style={{ padding: '6px 10px' }}>{cityGrey ? 'Original' : 'Grey'}</button> */}
+              <button onClick={() => setCityWhite((v) => !v)} style={{ padding: '6px 10px' }}>{cityWhite ? 'Colored' : 'White'}</button>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>Pan</div>
+            <div>
+              <button
+                onClick={() => {
+                  setPanLocked((p) => {
+                    const next = !p;
+                    window.dispatchEvent(new CustomEvent('ems-set-pan-locked', { detail: { locked: next } }));
+                    return next;
+                  });
+                }}
+                style={{ padding: '6px 10px' }}
+              >
+                {panLocked ? 'Locked' : 'Unlocked'}
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1 }}>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>Reveal cutout radius</div>
+            <input type="range" min={40} max={480} step={1} value={cutRadius} onChange={(e) => setCutRadius(Number(e.target.value))} style={{ width: '100%' }} />
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+              <span>40 px</span>
+              <span>{cutRadius.toFixed(0)} px</span>
+              <span>480 px</span>
+            </div>
+          </div>
+        </div>
+      </div>
         <button onClick={() => setAlertsEnabled((v) => !v)} style={{ padding: "6px 10px" }}>{alertsEnabled ? "Enabled" : "Disabled"}</button>
         <button onClick={() => setSimulateIssue((s) => !s)} style={{ padding: "6px 10px" }}>{simulateIssue ? "Stop simulate" : "Simulate overload"}</button>
         <div style={{ marginLeft: "auto", fontSize: 12, color: activeAlerts && Object.keys(activeAlerts).length ? "#b91c1c" : "#6b7280" }}>
@@ -213,16 +271,22 @@ export default function OverlayPanel(): React.ReactElement {
             setSystems(initial);
             setPowerScale(1);
             setCityOpacity(1);
-            setCutRadius(160);
+            setCityGrey(false);
+              setCityWhite(true);
+              setCutRadius(55);
+            // reset pan lock to default (locked)
+            setPanLocked(true);
+            window.dispatchEvent(new CustomEvent('ems-set-pan-locked', { detail: { locked: true } }));
           }}
           style={{ padding: "8px 12px" }}
         >
           Reset
         </button>
+        
         <div style={{ marginLeft: "auto", fontSize: 12, color: "#6b7280" }}>Simulated data</div>
       </div>
 
-      <div style={{ marginTop: 12 }}>
+      {/* <div style={{ marginTop: 12 }}>
         <label style={{ fontSize: 13 }}>City opacity</label>
         <input
           type="range"
@@ -238,29 +302,11 @@ export default function OverlayPanel(): React.ReactElement {
           <span>{cityOpacity.toFixed(2)}</span>
           <span>1</span>
         </div>
-      </div>
+      </div> */}
 
-      <div style={{ marginTop: 12 }}>
-        <label style={{ fontSize: 13 }}>Reveal cutout radius</label>
-        <input
-          type="range"
-          min={40}
-          max={480}
-          step={2}
-          value={cutRadius}
-          onChange={(e) => setCutRadius(Number(e.target.value))}
-          style={{ width: "100%", marginTop: 8 }}
-        />
-        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginTop: 6 }}>
-          <span>40 px</span>
-          <span>{cutRadius.toFixed(0)} px</span>
-          <span>480 px</span>
-        </div>
-      </div>
+ 
 
-      <div style={{ marginTop: 12 }}>
-        <small style={{ color: "#374151" }}>Tip: drag to orbit, scroll to zoom. Overlay intentionally sits to the right so the 3D scene stays centered.</small>
-      </div>
+      
     </aside>
   );
 }
