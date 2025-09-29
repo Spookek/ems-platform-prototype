@@ -13,7 +13,7 @@ function clamp(v: number, a = 0, b = 999) {
   return Math.max(a, Math.min(b, v));
 }
 
-export default function OverlayPanel(): JSX.Element {
+export default function OverlayPanel(): React.ReactElement {
   // mock systems
   const initial = useMemo<SystemState[]>(
     () => [
@@ -31,6 +31,8 @@ export default function OverlayPanel(): JSX.Element {
   const [alertsEnabled, setAlertsEnabled] = useState(true);
   const [activeAlerts, setActiveAlerts] = useState<Record<string, string>>({});
   const [simulateIssue, setSimulateIssue] = useState(false);
+  const [cityOpacity, setCityOpacity] = useState(1);
+  const [cutRadius, setCutRadius] = useState(40);
 
   // emit aggregated HVAC power to 3D
   useEffect(() => {
@@ -58,6 +60,16 @@ export default function OverlayPanel(): JSX.Element {
     }, 1200);
     return () => clearInterval(id);
   }, [running]);
+
+  // push city opacity changes to 3D
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent("ems-set-city-opacity", { detail: { value: cityOpacity } }));
+  }, [cityOpacity]);
+
+  // push cutout radius (in pixels) to 3D
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent("ems-set-cut-radius", { detail: { value: cutRadius } }));
+  }, [cutRadius]);
 
   function toggleSystem(id: string) {
     setSystems((prev) => prev.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s)));
@@ -200,12 +212,50 @@ export default function OverlayPanel(): JSX.Element {
             // reset to defaults
             setSystems(initial);
             setPowerScale(1);
+            setCityOpacity(1);
+            setCutRadius(160);
           }}
           style={{ padding: "8px 12px" }}
         >
           Reset
         </button>
         <div style={{ marginLeft: "auto", fontSize: 12, color: "#6b7280" }}>Simulated data</div>
+      </div>
+
+      <div style={{ marginTop: 12 }}>
+        <label style={{ fontSize: 13 }}>City opacity</label>
+        <input
+          type="range"
+          min={0}
+          max={1}
+          step={0.02}
+          value={cityOpacity}
+          onChange={(e) => setCityOpacity(Number(e.target.value))}
+          style={{ width: "100%", marginTop: 8 }}
+        />
+        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginTop: 6 }}>
+          <span>0</span>
+          <span>{cityOpacity.toFixed(2)}</span>
+          <span>1</span>
+        </div>
+      </div>
+
+      <div style={{ marginTop: 12 }}>
+        <label style={{ fontSize: 13 }}>Reveal cutout radius</label>
+        <input
+          type="range"
+          min={40}
+          max={480}
+          step={2}
+          value={cutRadius}
+          onChange={(e) => setCutRadius(Number(e.target.value))}
+          style={{ width: "100%", marginTop: 8 }}
+        />
+        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginTop: 6 }}>
+          <span>40 px</span>
+          <span>{cutRadius.toFixed(0)} px</span>
+          <span>480 px</span>
+        </div>
       </div>
 
       <div style={{ marginTop: 12 }}>

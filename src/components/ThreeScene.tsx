@@ -15,12 +15,12 @@ export default function ThreeScene(): React.ReactElement {
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0xf3f4f6);
 
-  const renderer = new THREE.WebGLRenderer({ antialias: true });
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
-  // color space for correct texture rendering
-  // @ts-ignore - present in three r160+
-  renderer.outputColorSpace = (THREE as any).SRGBColorSpace ?? (THREE as any).LinearSRGBColorSpace ?? renderer.outputColorSpace;
+    // color space for correct texture rendering
+    // @ts-ignore - present in three r160+
+    renderer.outputColorSpace = (THREE as any).SRGBColorSpace ?? (THREE as any).LinearSRGBColorSpace ?? renderer.outputColorSpace;
     container.appendChild(renderer.domElement);
 
     const camera = new THREE.PerspectiveCamera(
@@ -29,7 +29,7 @@ export default function ThreeScene(): React.ReactElement {
       0.1,
       1000
     );
-  camera.position.set(10, 8, 12);
+    camera.position.set(10, 8, 12);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -52,13 +52,24 @@ export default function ThreeScene(): React.ReactElement {
     dir.shadow.mapSize.set(2048, 2048);
     scene.add(dir);
 
-  // (ground plane removed as requested)
+    // (ground plane removed as requested)
 
     // Load GLB models from public/models
     const siteGroup = new THREE.Group();
     scene.add(siteGroup);
 
-    const loader = new GLTFLoader();
+  const loader = new GLTFLoader();
+
+  // Screen-space cutout state (single source of truth)
+  let viewportWidth = container.clientWidth;
+  let viewportHeight = container.clientHeight;
+  const targetCenterWorld = new THREE.Vector3(NaN, NaN, NaN);
+  let cutRadiusPx = 160; // UI-controlled base radius in px
+  let targetRefDepth = 1; // reference |viewZ| captured when target is set; used to scale radius with distance
+  let cutGapView = 1; // gap along view dir starting at target towards camera (prevents cutting right at the model)
+
+  // Track dynamic cleanup callbacks (e.g., event listeners added after async loads)
+  const cleanupCallbacks: Array<() => void> = [];
 
     const setShadowFlags = (root: THREE.Object3D) => {
       root.traverse((obj) => {
@@ -84,6 +95,101 @@ export default function ThreeScene(): React.ReactElement {
       });
     };
 
+    // Materials patched for screen-space cutout to easily update uniforms later
+    const screenCutMaterials: any[] = [];
+
+    // Patch city materials to cut out a screen-space circle centered at the target's projection
+    const patchCityForScreenCutout = (root: THREE.Object3D) => {
+      root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if ((mesh as any).isMesh) {
+          const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+          const mats = Array.isArray(mat) ? mat : mat ? [mat] : [];
+          mats.forEach((m) => {
+            const anyM = m as any;
+            if (!anyM.userData) anyM.userData = {};
+            if (anyM.userData._screenCutoutPatched) return;
+            anyM.userData._screenCutoutPatched = true;
+            anyM.onBeforeCompile = (shader: any) => {
+              // uniforms for screen-space cutout
+              shader.uniforms.uTargetNDC = { value: new THREE.Vector2(0, 0) };
+              shader.uniforms.uTargetViewZ = { value: -1.0 };
+              shader.uniforms.uRadiusNDC = { value: 0.1 }; // in NDC Y units
+              shader.uniforms.uAspectXY = { value: viewportWidth / Math.max(1, viewportHeight) };
+              shader.uniforms.uGapView = { value: cutGapView };
+
+              // pass clip position and view space z
+              shader.vertexShader = `varying vec4 vClipPos;\n varying float vViewZ;\n` + shader.vertexShader.replace(
+                'void main() {',
+                'void main() {\n  vec4 viewPos = viewMatrix * modelMatrix * vec4(position, 1.0);\n  vViewZ = viewPos.z;\n  vClipPos = projectionMatrix * viewPos;'
+              );
+
+              // inject discard in fragment shader
+              let fs = `varying vec4 vClipPos;\n varying float vViewZ;\n uniform vec2 uTargetNDC;\n uniform float uTargetViewZ;\n uniform float uRadiusNDC;\n uniform float uAspectXY;\n uniform float uGapView;\n` + shader.fragmentShader;
+              const inject = `\n  vec2 ndc = vClipPos.xy / vClipPos.w;\n  vec2 delta = ndc - uTargetNDC;\n  delta.x *= uAspectXY;\n  float d = length(delta);\n  // Discard only for fragments between camera and target, starting after a gap from the target, never beyond target\n  if (d < uRadiusNDC && vViewZ <= 0.0 && vViewZ >= (uTargetViewZ + uGapView)) discard;\n`;
+              if (fs.includes('vec4 diffuseColor = vec4( diffuse, opacity );')) {
+                fs = fs.replace(
+                  'vec4 diffuseColor = vec4( diffuse, opacity );',
+                  'vec4 diffuseColor = vec4( diffuse, opacity );' + inject
+                );
+              } else if (fs.includes('#include <dithering_fragment>')) {
+                fs = fs.replace(
+                  '#include <dithering_fragment>',
+                  inject + '\n#include <dithering_fragment>'
+                );
+              }
+              shader.fragmentShader = fs;
+              anyM.userData._screenCutoutUniforms = shader.uniforms;
+            };
+            anyM.needsUpdate = true;
+            screenCutMaterials.push(anyM);
+          });
+        }
+      });
+    };
+
+    // Apply a multiply-overlay grey tint to all city materials, preserving textures
+    const applyMultiplyGreyOverlay = (root: THREE.Object3D, hex: number) => {
+      const overlay = new THREE.Color(hex);
+      root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if ((mesh as any).isMesh) {
+          const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+          const mats = Array.isArray(mat) ? mat : mat ? [mat] : [];
+          mats.forEach((m) => {
+            const anyM = m as any;
+            if (anyM.color && anyM.color.isColor) {
+              // Multiply existing base color by the overlay grey; if a map exists, final color = map * color
+              anyM.color.multiply(overlay);
+              anyM.needsUpdate = true;
+            }
+          });
+        }
+      });
+    };
+
+    // Adjust opacity across a loaded object's materials
+    const setObjectOpacity = (root: THREE.Object3D, opacity: number) => {
+      const o = Math.max(0, Math.min(1, opacity));
+      root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if ((mesh as any).isMesh) {
+          const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+          const mats = Array.isArray(mat) ? mat : mat ? [mat] : [];
+          mats.forEach((m) => {
+            const anyM = m as any;
+            if (typeof anyM.opacity === "number") {
+              anyM.opacity = o;
+              anyM.transparent = o < 1;
+              // optional tweak to reduce sorting artifacts for near-opaque
+              anyM.depthWrite = o >= 0.99;
+              anyM.needsUpdate = true;
+            }
+          });
+        }
+      });
+    };
+
     const loadModel = async (url: string) => {
       const gltf = await loader.loadAsync(url);
       const root = gltf.scene || gltf.scenes[0];
@@ -103,7 +209,7 @@ export default function ThreeScene(): React.ReactElement {
       const maxDim = Math.max(size.x, size.y, size.z);
       const fitHeightDistance = maxDim / (2 * Math.tan((Math.PI * camera.fov) / 360));
       const fitWidthDistance = fitHeightDistance / camera.aspect;
-      const distance = 1.2 * Math.max(fitHeightDistance, fitWidthDistance);
+  const distance = 0.9 * Math.max(fitHeightDistance, fitWidthDistance);
 
       const dir = new THREE.Vector3(1, 0.7, 1).normalize();
       camera.position.copy(center).addScaledVector(dir, distance);
@@ -124,16 +230,69 @@ export default function ThreeScene(): React.ReactElement {
         city.name = "city";
         floors.name = "individual_floors";
         roof.name = "roof";
+        // Optional: Keep original colors (remove overlay) or leave as-is if you prefer a tint
+        // applyMultiplyGreyOverlay(city, 0xffffff);
+        // Ensure initial opacity is 1 (fully opaque) until adjusted via UI
+        setObjectOpacity(city, 1);
+
         siteGroup.add(city, floors, roof);
         // once added, frame the camera to all
         frameToObject(siteGroup);
+        // then pivot the orbit controls around the individual floors model
+        try {
+          const floorsBox = new THREE.Box3().setFromObject(floors);
+          const floorsCenter = new THREE.Vector3();
+          floorsBox.getCenter(floorsCenter);
+          controls.target.copy(floorsCenter);
+          controls.update();
+
+          // Set target for screen-space cutout and patch city materials
+          targetCenterWorld.copy(floorsCenter);
+          patchCityForScreenCutout(city);
+
+          // Determine a reasonable gap from the target along view dir (prevents cutting right at the target)
+          const size = new THREE.Vector3();
+          floorsBox.getSize(size);
+          cutGapView = 0.71 * Math.max(size.x, size.z); // leave a small space before starting the cut
+          // Capture reference depth at this moment to scale radius with distance
+          const viewPosAtSet = targetCenterWorld.clone().applyMatrix4(camera.matrixWorldInverse);
+          targetRefDepth = Math.max(1e-3, Math.abs(viewPosAtSet.z));
+          // Push initial gap uniform
+          screenCutMaterials.forEach((m) => {
+            const uniforms = m?.userData?._screenCutoutUniforms;
+            if (uniforms && uniforms.uGapView) uniforms.uGapView.value = cutGapView;
+          });
+
+          // Allow adjusting the cut radius at runtime (in pixels)
+          function onCutRadius(e: Event) {
+            const detail = (e as CustomEvent).detail as { value: number } | undefined;
+            if (!detail) return;
+            cutRadiusPx = Math.max(1, detail.value);
+          }
+          window.addEventListener('ems-set-cut-radius', onCutRadius as EventListener);
+          (cleanupFns => cleanupFns.push(() => window.removeEventListener('ems-set-cut-radius', onCutRadius as EventListener)))(cleanupCallbacks);
+        } catch (e) {
+          // eslint-disable-next-line no-console
+          console.warn("Could not set pivot to individual_floors center:", e);
+        }
+
+        // Listen for city opacity change events
+        function onCityOpacity(e: Event) {
+          const detail = (e as CustomEvent).detail as { value: number } | undefined;
+          if (!detail) return;
+          setObjectOpacity(city, detail.value);
+        }
+        window.addEventListener("ems-set-city-opacity", onCityOpacity as EventListener);
+
+        // Attach cleanup for this listener
+        (cleanupFns => cleanupFns.push(() => window.removeEventListener("ems-set-city-opacity", onCityOpacity as EventListener)))(cleanupCallbacks);
       })
       .catch((err) => {
         // eslint-disable-next-line no-console
         console.error("Failed to load models:", err);
       });
 
-  // (grid helper removed as requested)
+    // (grid helper removed as requested)
 
     // Resize handling
     function resize() {
@@ -142,6 +301,14 @@ export default function ThreeScene(): React.ReactElement {
       renderer.setSize(w, h);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      // update screen-space state
+      viewportWidth = w;
+      viewportHeight = h;
+      const aspectXY = viewportWidth / Math.max(1, viewportHeight);
+      screenCutMaterials.forEach((m) => {
+        const uniforms = m?.userData?._screenCutoutUniforms;
+        if (uniforms && uniforms.uAspectXY) uniforms.uAspectXY.value = aspectXY;
+      });
     }
 
     resize();
@@ -151,6 +318,26 @@ export default function ThreeScene(): React.ReactElement {
     // Animate
     const animate = () => {
       controls.update();
+      // Update screen-space cutout uniforms if we have a target
+      if (!Number.isNaN(targetCenterWorld.x)) {
+        // compute NDC of target center and its view-space Z
+        const ndc = targetCenterWorld.clone().project(camera);
+        const viewPos = targetCenterWorld.clone().applyMatrix4(camera.matrixWorldInverse);
+        const aspectXY = viewportWidth / Math.max(1, viewportHeight);
+        // Scale the radius by how close the camera is to the target: larger when closer, smaller when farther
+        const depthNow = Math.max(1e-3, Math.abs(viewPos.z));
+        const closenessScale = targetRefDepth / depthNow;
+        const radiusNDC = ((cutRadiusPx * 2) / Math.max(1, viewportHeight)) * closenessScale;
+        screenCutMaterials.forEach((m) => {
+          const uniforms = m?.userData?._screenCutoutUniforms;
+          if (!uniforms) return;
+          if (uniforms.uTargetNDC) uniforms.uTargetNDC.value.set(ndc.x, ndc.y);
+          if (uniforms.uTargetViewZ) uniforms.uTargetViewZ.value = viewPos.z;
+          if (uniforms.uRadiusNDC) uniforms.uRadiusNDC.value = radiusNDC;
+          if (uniforms.uAspectXY) uniforms.uAspectXY.value = aspectXY;
+          if (uniforms.uGapView) uniforms.uGapView.value = cutGapView;
+        });
+      }
       renderer.render(scene, camera);
       requestAnimationFrame(animate);
     };
@@ -164,6 +351,10 @@ export default function ThreeScene(): React.ReactElement {
       // remove canvas
       if (renderer.domElement && renderer.domElement.parentNode)
         renderer.domElement.parentNode.removeChild(renderer.domElement);
+      // async-added listeners
+      cleanupCallbacks.forEach((fn) => {
+        try { fn(); } catch { /* noop */ }
+      });
     };
   }, []);
 
