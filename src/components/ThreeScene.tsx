@@ -251,9 +251,68 @@ export default function ThreeScene(): React.ReactElement {
         // Ensure initial opacity is 1 (fully opaque) until adjusted via UI
         setObjectOpacity(city, 1);
 
-  siteGroup.add(city, floors, roof);
-  // once added, frame the camera closer to the target (individual floors)
-  frameToObject(floors);
+  // create a group with 5 stacked floor instances to make a 5-story building
+  const floorsGroup = new THREE.Group();
+  // compute height of a single floor (use bounding box)
+  const singleBox = new THREE.Box3().setFromObject(floors);
+  const singleSize = new THREE.Vector3();
+  singleBox.getSize(singleSize);
+  const floorHeight = Math.max(0.1, singleSize.y || 1);
+
+  for (let i = 0; i < 5; i++) {
+  const inst = i === 0 ? floors : (floors.clone(true) as THREE.Object3D);
+  // mutate the existing position vector rather than reassigning the read-only property
+  inst.position.y = (inst.position.y || 0) + i * floorHeight;
+    // ensure shadow flags for clones
+    setShadowFlags(inst);
+    floorsGroup.add(inst);
+  }
+
+  // align roof to sit on top of the stacked floors
+  const floorsGroupBox = new THREE.Box3().setFromObject(floorsGroup);
+  const topY = floorsGroupBox.max.y;
+  const roofBox = new THREE.Box3().setFromObject(roof);
+  const roofMinY = roofBox.min.y;
+  // move roof so its base matches topY
+  // move roof so its base matches topY by mutating the existing position vector
+  roof.position.y += (topY - roofMinY);
+  setShadowFlags(roof);
+
+  siteGroup.add(city, floorsGroup, roof);
+  // once added, frame the camera closer to the stacked floors
+  frameToObject(floorsGroup);
+
+  // Listen for floor selection events from UI
+  function onShowFloor(e: Event) {
+    const detail = (e as CustomEvent).detail as { floor: number | 'all' } | undefined;
+    if (!detail) return;
+    const floor = detail.floor;
+    // floorsGroup children are stacked in order 0..4
+    floorsGroup.children.forEach((child, idx) => {
+      if (floor === 'all') {
+        child.visible = true;
+      } else {
+        child.visible = idx === (floor - 1);
+      }
+    });
+    // hide roof when viewing a single floor; show when viewing all
+    try {
+      (roof as any).visible = floor === 'all';
+    } catch {}
+    // update target to the selected floor's center (or full group center)
+    let targetObj: THREE.Object3D = floorsGroup;
+    if (floor !== 'all') {
+      const idx = (floor as number) - 1;
+      targetObj = floorsGroup.children[idx] ?? floorsGroup;
+    }
+    const box = new THREE.Box3().setFromObject(targetObj);
+    const center = new THREE.Vector3();
+    box.getCenter(center);
+    controls.target.copy(center);
+    controls.update();
+  }
+  window.addEventListener('ems-show-floor', onShowFloor as EventListener);
+  cleanupCallbacks.push(() => window.removeEventListener('ems-show-floor', onShowFloor as EventListener));
         // then pivot the orbit controls around the individual floors model
         try {
           const floorsBox = new THREE.Box3().setFromObject(floors);
