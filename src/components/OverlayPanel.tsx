@@ -1,0 +1,216 @@
+"use client";
+
+import React, { useEffect, useMemo, useState } from "react";
+
+type SystemState = {
+  id: string;
+  label: string;
+  enabled: boolean;
+  value: number; // current kW
+};
+
+function clamp(v: number, a = 0, b = 999) {
+  return Math.max(a, Math.min(b, v));
+}
+
+export default function OverlayPanel(): JSX.Element {
+  // mock systems
+  const initial = useMemo<SystemState[]>(
+    () => [
+      { id: "hvac-1", label: "HVAC 1", enabled: true, value: 4.2 },
+      { id: "hvac-2", label: "HVAC 2", enabled: true, value: 3.6 },
+      { id: "pumps", label: "Primary Pumps", enabled: true, value: 1.1 },
+      { id: "lights", label: "Lighting", enabled: true, value: 0.8 },
+    ],
+    []
+  );
+
+  const [systems, setSystems] = useState<SystemState[]>(initial);
+  const [powerScale, setPowerScale] = useState(1);
+  const [running, setRunning] = useState(true);
+  const [alertsEnabled, setAlertsEnabled] = useState(true);
+  const [activeAlerts, setActiveAlerts] = useState<Record<string, string>>({});
+  const [simulateIssue, setSimulateIssue] = useState(false);
+
+  // emit aggregated HVAC power to 3D
+  useEffect(() => {
+    const hvacTotal = systems
+      .filter((s) => s.id.startsWith("hvac") && s.enabled)
+      .reduce((a, b) => a + b.value, 0);
+    // normalize as scale: map [0..10kW] -> [0..3]
+    const scale = clamp((hvacTotal / 10) * powerScale, 0, 3);
+    window.dispatchEvent(new CustomEvent("ems-set-power", { detail: { value: scale } }));
+  }, [systems, powerScale]);
+
+  // simulation: random-walk the power values when running
+  useEffect(() => {
+    if (!running) return;
+    const id = setInterval(() => {
+      setSystems((prev) =>
+        prev.map((s) => {
+          if (!s.enabled) return { ...s, value: 0 };
+          // random walk
+          const drift = (Math.random() - 0.5) * 0.2;
+          const next = clamp(Number((s.value + drift).toFixed(2)), 0, 10);
+          return { ...s, value: next };
+        })
+      );
+    }, 1200);
+    return () => clearInterval(id);
+  }, [running]);
+
+  function toggleSystem(id: string) {
+    setSystems((prev) => prev.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s)));
+    const sys = systems.find((x) => x.id === id);
+    if (sys && sys.id.startsWith("hvac")) {
+      // also toggle visibility in 3D
+      window.dispatchEvent(new CustomEvent("ems-toggle-hvac", { detail: { on: !(sys && sys.enabled) } }));
+    }
+    if (sys && sys.id === "pumps") {
+      window.dispatchEvent(new CustomEvent("ems-toggle-pipes", { detail: { on: !(sys && sys.enabled) } }));
+    }
+  }
+
+  const totalKW = systems.reduce((a, b) => a + (b.enabled ? b.value : 0), 0);
+
+  // alert detection when systems change
+  useEffect(() => {
+    if (!alertsEnabled) {
+      // clear alerts
+      Object.keys(activeAlerts).forEach((id) => {
+        window.dispatchEvent(new CustomEvent("ems-alert", { detail: { id, active: false } }));
+      });
+      setActiveAlerts({});
+      return;
+    }
+
+    const threshold = 7; // kW threshold for overload
+    const overloaded = systems.filter((s) => s.id.startsWith("hvac") && s.enabled && s.value > threshold);
+    // mark new alerts
+    const newAlerts: Record<string, string> = { ...activeAlerts };
+
+    // add alerts
+    overloaded.forEach((s) => {
+      if (!newAlerts[s.id]) {
+        newAlerts[s.id] = `Overload: ${s.value.toFixed(2)} kW`;
+        window.dispatchEvent(new CustomEvent("ems-alert", { detail: { id: s.id, active: true, message: newAlerts[s.id] } }));
+      }
+    });
+
+    // clear resolved
+    Object.keys(newAlerts).forEach((id) => {
+      const still = overloaded.find((s) => s.id === id);
+      if (!still) {
+        window.dispatchEvent(new CustomEvent("ems-alert", { detail: { id, active: false } }));
+        delete newAlerts[id];
+      }
+    });
+
+    setActiveAlerts(newAlerts);
+  }, [systems, alertsEnabled]);
+
+  // simulation toggle to force an overload on hvac-1
+  useEffect(() => {
+    let prevVal: number | undefined;
+    if (simulateIssue) {
+      setSystems((prev) => prev.map((s) => {
+        if (s.id === "hvac-1") {
+          prevVal = s.value;
+          return { ...s, value: 8.8, enabled: true };
+        }
+        return s;
+      }));
+    }
+
+    return () => {
+      // restore previous value when simulation stops
+      if (typeof prevVal !== "undefined") {
+        setSystems((prev) => prev.map((s) => (s.id === "hvac-1" ? { ...s, value: prevVal ?? 4.2 } : s)));
+      }
+    };
+  }, [simulateIssue]);
+
+  return (
+    <aside
+      style={{
+        position: "fixed",
+        right: 18,
+        top: 18,
+        width: 340,
+        maxWidth: "36vw",
+        background: "rgba(255,255,255,0.96)",
+        boxShadow: "0 10px 30px rgba(2,6,23,0.12)",
+        borderRadius: 12,
+        padding: 16,
+        zIndex: 40,
+        fontFamily: "Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial",
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+        <h3 style={{ margin: 0, fontSize: 16 }}>Energy Management</h3>
+        <div style={{ fontSize: 12, color: "#374151" }}>Total {totalKW.toFixed(2)} kW</div>
+      </div>
+
+      <div style={{ marginTop: 12, display: "grid", gap: 10 }}>
+        {systems.map((s) => (
+          <div key={s.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{s.label}</div>
+              <div style={{ fontSize: 12, color: "#6b7280" }}>{s.enabled ? `${s.value.toFixed(2)} kW` : "Disabled"}</div>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6 }}>
+              <button onClick={() => toggleSystem(s.id)} style={{ padding: "6px 10px" }}>{s.enabled ? "On" : "Off"}</button>
+              <div style={{ fontSize: 11, color: "#9ca3af" }}>{s.enabled ? "Active" : "—"}</div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div style={{ marginTop: 12, display: "flex", alignItems: "center", gap: 8 }}>
+        <label style={{ fontSize: 13, marginRight: 8 }}>Alerts</label>
+        <button onClick={() => setAlertsEnabled((v) => !v)} style={{ padding: "6px 10px" }}>{alertsEnabled ? "Enabled" : "Disabled"}</button>
+        <button onClick={() => setSimulateIssue((s) => !s)} style={{ padding: "6px 10px" }}>{simulateIssue ? "Stop simulate" : "Simulate overload"}</button>
+        <div style={{ marginLeft: "auto", fontSize: 12, color: activeAlerts && Object.keys(activeAlerts).length ? "#b91c1c" : "#6b7280" }}>
+          {Object.keys(activeAlerts).length ? `${Object.keys(activeAlerts).length} alert(s)` : "No active alerts"}
+        </div>
+      </div>
+
+      <div style={{ marginTop: 12 }}>
+        <label style={{ fontSize: 13 }}>Global HVAC scale</label>
+        <input
+          type="range"
+          min={0}
+          max={2}
+          step={0.05}
+          value={powerScale}
+          onChange={(e) => setPowerScale(Number(e.target.value))}
+          style={{ width: "100%", marginTop: 8 }}
+        />
+        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginTop: 6 }}>
+          <span>0x</span>
+          <span>{powerScale.toFixed(2)}x</span>
+          <span>2x</span>
+        </div>
+      </div>
+
+      <div style={{ marginTop: 12, display: "flex", gap: 8, alignItems: "center" }}>
+        <button onClick={() => setRunning((r) => !r)} style={{ padding: "8px 12px" }}>{running ? "Pause" : "Resume"}</button>
+        <button
+          onClick={() => {
+            // reset to defaults
+            setSystems(initial);
+            setPowerScale(1);
+          }}
+          style={{ padding: "8px 12px" }}
+        >
+          Reset
+        </button>
+        <div style={{ marginLeft: "auto", fontSize: 12, color: "#6b7280" }}>Simulated data</div>
+      </div>
+
+      <div style={{ marginTop: 12 }}>
+        <small style={{ color: "#374151" }}>Tip: drag to orbit, scroll to zoom. Overlay intentionally sits to the right so the 3D scene stays centered.</small>
+      </div>
+    </aside>
+  );
+}
