@@ -38,9 +38,112 @@ export default function OverlayPanel(): React.ReactElement {
   const [panLocked, setPanLocked] = useState(true);
   const [selectedFloor, setSelectedFloor] = useState<number | 'all'>('all');
 
+  // Singapore clock and location
+  // initialize to empty string so server and client render the same placeholder
+  const [sgTime, setSgTime] = useState<string>("");
+  const sgLocation = "Singapore Chinatown Point";
+
+  useEffect(() => {
+    // set immediately on client to avoid initial mismatch, then update every second
+    const update = () =>
+      setSgTime(
+        new Date().toLocaleString("en-GB", {
+          timeZone: "UTC",
+          weekday: "short",
+          year: "numeric",
+          month: "short",
+          day: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hour12: false,
+        })
+      );
+
+    update();
+    const id = setInterval(update, 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  // Weather (Open-Meteo) for Chinatown Point (lat/lon assumed)
+  // Assumption: Chinatown Point coordinates approx 1.2846 N, 103.8440 E
+  const SG_LAT = 1.2846;
+  const SG_LON = 103.8440;
+
+  const [weather, setWeather] = useState<{
+    temp?: number;
+    humidity?: number;
+    rainProb?: number;
+    updatedAt?: string;
+  } | null>(null);
+  const [weatherLoading, setWeatherLoading] = useState(false);
+  const [weatherError, setWeatherError] = useState<string | null>(null);
+
+  async function fetchWeather() {
+    setWeatherLoading(true);
+    setWeatherError(null);
+    try {
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${SG_LAT}&longitude=${SG_LON}&hourly=temperature_2m,relativehumidity_2m,precipitation_probability&timezone=Asia%2FSingapore`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+
+      // find current Singapore hour key like YYYY-MM-DDTHH:00
+      const now = new Date();
+      const nowSg = new Date(now.toLocaleString("en-US", { timeZone: "Asia/Singapore" }));
+      const yyyy = nowSg.getFullYear();
+      const mm = String(nowSg.getMonth() + 1).padStart(2, "0");
+      const dd = String(nowSg.getDate()).padStart(2, "0");
+      const hh = String(nowSg.getHours()).padStart(2, "0");
+      const hourKey = `${yyyy}-${mm}-${dd}T${hh}:00`;
+
+      let temp: number | undefined;
+      let humidity: number | undefined;
+      let rainProb: number | undefined;
+
+      if (data && data.hourly && Array.isArray(data.hourly.time)) {
+        const idx = data.hourly.time.indexOf(hourKey);
+        if (idx >= 0) {
+          temp = data.hourly.temperature_2m?.[idx];
+          humidity = data.hourly.relativehumidity_2m?.[idx];
+          rainProb = data.hourly.precipitation_probability?.[idx];
+        }
+      }
+
+      // fallback to current_weather.temp if available
+      if (temp === undefined && data.current_weather && typeof data.current_weather.temperature === 'number') {
+        temp = data.current_weather.temperature;
+      }
+
+      setWeather({ temp, humidity, rainProb, updatedAt: new Date().toISOString() });
+    } catch (err: any) {
+      setWeatherError(err?.message || String(err));
+    } finally {
+      setWeatherLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    // fetch on mount and then every 10 minutes
+    fetchWeather();
+    const id = setInterval(fetchWeather, 10 * 60 * 1000);
+    return () => clearInterval(id);
+  }, []);
+
   // ensure ThreeScene knows the initial pan lock state
   useEffect(() => {
     window.dispatchEvent(new CustomEvent('ems-set-pan-locked', { detail: { locked: panLocked } }));
+  }, []);
+
+  // Trigger the "All" floor view on load so ThreeScene will position the camera correctly
+  useEffect(() => {
+    // set UI state and dispatch after a short tick to ensure ThreeScene has attached its listener
+    const send = () => {
+      setSelectedFloor('all');
+      window.dispatchEvent(new CustomEvent('ems-show-floor', { detail: { floor: 'all' } }));
+    };
+    const id = setTimeout(send, 500);
+    return () => clearTimeout(id);
   }, []);
 
   // emit aggregated HVAC power to 3D
@@ -162,11 +265,61 @@ export default function OverlayPanel(): React.ReactElement {
   }, [simulateIssue]);
 
   return (
-    <aside
-      style={{
-        position: "fixed",
-        right: 18,
-        top: 18,
+    <>
+      {/* Top black bar with Singapore date/time and location */}
+      <div
+        style={{
+          position: "fixed",
+          top: 0,
+          left: 0,
+          right: 0,
+          height: 44,
+          background: "rgba(0,0,0,0.7)",
+          // translucent text layer
+          color: "#fff",
+          // backdrop blur for frosted effect
+          backdropFilter: "blur(6px)",
+          WebkitBackdropFilter: "blur(6px)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          padding: "0 18px",
+          zIndex: 60,
+          fontFamily: "Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial",
+          fontSize: 13,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden>
+            <path d="M12 2C8.686 2 6 4.686 6 8c0 5.25 6 12 6 12s6-6.75 6-12c0-3.314-2.686-6-6-6zm0 8.25A2.25 2.25 0 1 1 12 5.75a2.25 2.25 0 0 1 0 4.5z" fill="#fff" />
+          </svg>
+          <span>{sgLocation}</span>
+        </div>
+        <div style={{ opacity: 0.95, display: 'flex', gap: 12, alignItems: 'center' }}>
+          <div>{sgTime ? `${sgTime} UTC` : '-'}</div>
+          <div style={{ fontSize: 13, opacity: 0.9 }}>
+            {weatherLoading ? (
+              "…"
+            ) : weatherError ? (
+              "Err"
+            ) : weather ? (
+              <span>
+                {typeof weather.temp === 'number' ? `${Math.round(weather.temp)}°C` : '—'} ·
+                {typeof weather.rainProb === 'number' ? ` ${Math.round(weather.rainProb)}% chance` : ' —'} ·
+                {typeof weather.humidity === 'number' ? ` ${Math.round(weather.humidity)}%` : ' —'}
+              </span>
+            ) : (
+              '—'
+            )}
+          </div>
+        </div>
+      </div>
+
+      <aside
+        style={{
+          position: "fixed",
+          right: 18,
+          top: 64,
         width: 340,
         maxWidth: "36vw",
         background: "rgba(255,255,255,0.96)",
@@ -220,7 +373,7 @@ export default function OverlayPanel(): React.ReactElement {
                   }}
                   style={{ padding: '8px 10px', borderRadius: 8, background: selectedFloor === n ? '#111827' : '#fff', color: selectedFloor === n ? '#fff' : '#111827', boxShadow: '0 6px 14px rgba(2,6,23,0.08)' }}
                 >
-                  {n}{n === 1 ? 'st' : n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'}
+                  {`F${n}`}
                 </button>
               ))}
               <button
@@ -313,7 +466,7 @@ export default function OverlayPanel(): React.ReactElement {
               }}
               style={{ padding: '8px 12px', borderRadius: 8, background: selectedFloor === n ? '#111827' : '#fff', color: selectedFloor === n ? '#fff' : '#111827', boxShadow: '0 6px 14px rgba(2,6,23,0.08)' }}
             >
-              {n}{n === 1 ? 'st' : n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'}
+              {`F${n}`}
             </button>
           ))}
           <button
@@ -396,6 +549,7 @@ export default function OverlayPanel(): React.ReactElement {
  
 
       
-    </aside>
+      </aside>
+    </>
   );
 }

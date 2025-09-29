@@ -279,8 +279,15 @@ export default function ThreeScene(): React.ReactElement {
   setShadowFlags(roof);
 
   siteGroup.add(city, floorsGroup, roof);
-  // once added, frame the camera closer to the stacked floors
-  frameToObject(floorsGroup);
+  // once added, frame the camera to the topmost (5th) floor of the stacked floors
+  try {
+    const topIdx = Math.max(0, floorsGroup.children.length - 1);
+    const topFloor = floorsGroup.children[topIdx] ?? floorsGroup;
+    frameToObject(topFloor);
+  } catch (e) {
+    // fallback to framing the whole group
+    frameToObject(floorsGroup);
+  }
 
   // Listen for floor selection events from UI
   function onShowFloor(e: Event) {
