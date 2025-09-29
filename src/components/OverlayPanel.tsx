@@ -33,8 +33,8 @@ export default function OverlayPanel(): React.ReactElement {
   const [simulateIssue, setSimulateIssue] = useState(false);
   const [cityOpacity, setCityOpacity] = useState(1);
   const [cityGrey, setCityGrey] = useState(false);
-    const [cityWhite, setCityWhite] = useState(true); // default to white style per request
-    const [cutRadius, setCutRadius] = useState(55); // default reveal cutout radius to 55px
+  const [cityWhite, setCityWhite] = useState(true); // default to white style per request
+  const [cutRadius, setCutRadius] = useState(480); // default reveal cutout radius to 480px
   const [panLocked, setPanLocked] = useState(true);
 
   // ensure ThreeScene knows the initial pan lock state
@@ -273,7 +273,7 @@ export default function OverlayPanel(): React.ReactElement {
             setCityOpacity(1);
             setCityGrey(false);
               setCityWhite(true);
-              setCutRadius(55);
+              setCutRadius(480);
             // reset pan lock to default (locked)
             setPanLocked(true);
             window.dispatchEvent(new CustomEvent('ems-set-pan-locked', { detail: { locked: true } }));

@@ -5,6 +5,10 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader";
 
+// Tweakable: controls how far the camera frames the target on load.
+// 1.0 fits the object snugly; <1.0 moves closer; >1.0 moves farther.
+const INITIAL_FRAME_DISTANCE_FACTOR = 2;
+
 export default function ThreeScene(): React.ReactElement {
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -67,12 +71,21 @@ export default function ThreeScene(): React.ReactElement {
   let viewportWidth = container.clientWidth;
   let viewportHeight = container.clientHeight;
   const targetCenterWorld = new THREE.Vector3(NaN, NaN, NaN);
-  let cutRadiusPx = 160; // UI-controlled base radius in px
+  let cutRadiusPx = 480; // UI-controlled base radius in px (default)
   let targetRefDepth = 1; // reference |viewZ| captured when target is set; used to scale radius with distance
   let cutGapView = 1; // gap along view dir starting at target towards camera (prevents cutting right at the model)
 
   // Track dynamic cleanup callbacks (e.g., event listeners added after async loads)
   const cleanupCallbacks: Array<() => void> = [];
+
+  // Listen early for cutout radius changes to avoid missing initial UI dispatch
+  function onCutRadiusEarly(e: Event) {
+    const detail = (e as CustomEvent).detail as { value: number } | undefined;
+    if (!detail) return;
+    cutRadiusPx = Math.max(1, detail.value);
+  }
+  window.addEventListener('ems-set-cut-radius', onCutRadiusEarly as EventListener);
+  cleanupCallbacks.push(() => window.removeEventListener('ems-set-cut-radius', onCutRadiusEarly as EventListener));
 
     const setShadowFlags = (root: THREE.Object3D) => {
       root.traverse((obj) => {
@@ -211,8 +224,8 @@ export default function ThreeScene(): React.ReactElement {
       box.getCenter(center);
       const maxDim = Math.max(size.x, size.y, size.z);
       const fitHeightDistance = maxDim / (2 * Math.tan((Math.PI * camera.fov) / 360));
-      const fitWidthDistance = fitHeightDistance / camera.aspect;
-  const distance = 0.9 * Math.max(fitHeightDistance, fitWidthDistance);
+    const fitWidthDistance = fitHeightDistance / camera.aspect;
+  const distance = INITIAL_FRAME_DISTANCE_FACTOR * Math.max(fitHeightDistance, fitWidthDistance);
 
       const dir = new THREE.Vector3(1, 0.7, 1).normalize();
       camera.position.copy(center).addScaledVector(dir, distance);
@@ -238,9 +251,9 @@ export default function ThreeScene(): React.ReactElement {
         // Ensure initial opacity is 1 (fully opaque) until adjusted via UI
         setObjectOpacity(city, 1);
 
-        siteGroup.add(city, floors, roof);
-        // once added, frame the camera to all
-        frameToObject(siteGroup);
+  siteGroup.add(city, floors, roof);
+  // once added, frame the camera closer to the target (individual floors)
+  frameToObject(floors);
         // then pivot the orbit controls around the individual floors model
         try {
           const floorsBox = new THREE.Box3().setFromObject(floors);
@@ -266,14 +279,7 @@ export default function ThreeScene(): React.ReactElement {
             if (uniforms && uniforms.uGapView) uniforms.uGapView.value = cutGapView;
           });
 
-          // Allow adjusting the cut radius at runtime (in pixels)
-          function onCutRadius(e: Event) {
-            const detail = (e as CustomEvent).detail as { value: number } | undefined;
-            if (!detail) return;
-            cutRadiusPx = Math.max(1, detail.value);
-          }
-          window.addEventListener('ems-set-cut-radius', onCutRadius as EventListener);
-          (cleanupFns => cleanupFns.push(() => window.removeEventListener('ems-set-cut-radius', onCutRadius as EventListener)))(cleanupCallbacks);
+          // (cut radius listener registered early above)
 
           // Listen for pan lock toggle from UI
           function onPanLock(e: Event) {
@@ -353,6 +359,8 @@ export default function ThreeScene(): React.ReactElement {
         window.addEventListener("ems-set-city-white", onCityWhiteEvent as EventListener);
         // attach cleanup
         (cleanupFns => cleanupFns.push(() => window.removeEventListener('ems-set-city-white', onCityWhiteEvent as EventListener)))(cleanupCallbacks);
+        // Apply default on load: ensure white style by default
+        try { setCityWhite(true); } catch {}
         // Attach cleanup for this listener
         (cleanupFns => cleanupFns.push(() => window.removeEventListener("ems-set-city-opacity", onCityOpacity as EventListener)))(cleanupCallbacks);
       })
