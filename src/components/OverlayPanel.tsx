@@ -94,9 +94,10 @@ function Sparkline({
     const r = parseInt(m[1], 16), g = parseInt(m[2], 16), b = parseInt(m[3], 16);
     return `rgba(${r}, ${g}, ${b}, ${a})`;
   }
-  const gid = React.useMemo(() => `spark-grad-${Math.random().toString(36).slice(2)}`,[ ]);
-  const gidSpike = React.useMemo(() => `spark-spike-${Math.random().toString(36).slice(2)}`,[ ]);
-  const clipId = React.useMemo(() => `spark-clip-${Math.random().toString(36).slice(2)}`,[ ]);
+  const uid = React.useId().replace(/:/g, "");
+  const gid = `spark-grad-${uid}`;
+  const gidSpike = `spark-spike-${uid}`;
+  const clipId = `spark-clip-${uid}`;
   const yBottom = height - pad - Math.max(0, bottomLabelSpace);
   const dFill = d ? `${d} L ${pts[pts.length - 1]?.x ?? pad} ${yBottom} L ${pts[0]?.x ?? pad} ${yBottom} Z` : "";
   const maxIdx = data.length ? data.indexOf(Math.max(...data)) : -1;
