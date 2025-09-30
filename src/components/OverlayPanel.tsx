@@ -2,6 +2,239 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 
+// Lightweight inline charts (SVG)
+type SparklineProps = {
+  data: number[];
+  width?: number; // base logical width used for viewBox; SVG scales to 100%
+  height?: number;
+  color?: string;
+  strokeWidth?: number;
+  yMin?: number;
+  yMax?: number;
+  bands?: Array<{ from: number; to: number; color: string; opacity?: number }>;
+  xBands?: Array<{ fromX: number; toX: number; color: string; opacity?: number }>; // in data index space (0..n-1) or as fractions if 0..1
+  refLines?: Array<{ y: number; color?: string; dash?: string; label?: string }>; // y in data units
+  showXTicks?: boolean;
+  xTickStep?: number;
+  xTickLabel?: (i: number) => string;
+  highlightMax?: boolean;
+  spikeAtIdx?: number;
+  spikeIndices?: number[];
+  spikeColor?: string;
+  spikeWidthPx?: number;
+  bottomLabelSpace?: number; // extra px reserved at bottom for tick labels
+};
+
+function Sparkline({
+  data,
+  width = 220,
+  height = 64,
+  color = "#60a5fa",
+  strokeWidth = 2,
+  yMin,
+  yMax,
+  bands,
+  xBands,
+  refLines,
+  showXTicks,
+  xTickStep = 6,
+  xTickLabel,
+  highlightMax = false,
+  spikeAtIdx,
+  spikeIndices,
+  spikeColor = '#ef4444',
+  spikeWidthPx = 28,
+  bottomLabelSpace = 22,
+}: SparklineProps) {
+  const pad = 6;
+  const bw = width; // base logical width for viewBox math
+  const n = data.length;
+  const min = yMin ?? Math.min(...data);
+  const max = yMax ?? Math.max(...data);
+  const range = max - min || 1;
+  const sx = (i: number) => pad + (i * (bw - 2 * pad)) / Math.max(1, n - 1);
+  // Constrain plot area to leave room for tick labels at the bottom
+  const plotH = Math.max(1, height - bottomLabelSpace - 2 * pad);
+  const sy = (v: number) => pad + plotH * (1 - (v - min) / range);
+
+  // Points for curve
+  const pts = data.map((v, i) => ({ x: sx(i), y: sy(v) }));
+  // Catmull–Rom to cubic Bezier path
+  function strokePath(points: { x: number; y: number }[]) {
+    if (points.length === 0) return "";
+    if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
+    const alpha = 0.5;
+    const segs: string[] = [];
+    segs.push(`M ${points[0].x} ${points[0].y}`);
+    for (let i = 0; i < points.length - 1; i++) {
+      const p0 = points[Math.max(0, i - 1)];
+      const p1 = points[i];
+      const p2 = points[i + 1];
+      const p3 = points[Math.min(points.length - 1, i + 2)];
+      const d1 = Math.hypot(p1.x - p0.x, p1.y - p0.y) || 1;
+      const d2 = Math.hypot(p2.x - p1.x, p2.y - p1.y) || 1;
+      const d3 = Math.hypot(p3.x - p2.x, p3.y - p2.y) || 1;
+      const A = (2 * Math.pow(d1, 2 * alpha) + 3 * Math.pow(d1, alpha) * Math.pow(d2, alpha) + Math.pow(d2, 2 * alpha));
+      const B = (2 * Math.pow(d3, 2 * alpha) + 3 * Math.pow(d3, alpha) * Math.pow(d2, alpha) + Math.pow(d2, 2 * alpha));
+      const c1x = p1.x + (Math.pow(d1, 2 * alpha) * (p2.x - p0.x)) / (3 * A);
+      const c1y = p1.y + (Math.pow(d1, 2 * alpha) * (p2.y - p0.y)) / (3 * A);
+      const c2x = p2.x - (Math.pow(d3, 2 * alpha) * (p3.x - p1.x)) / (3 * B);
+      const c2y = p2.y - (Math.pow(d3, 2 * alpha) * (p3.y - p1.y)) / (3 * B);
+      segs.push(`C ${c1x} ${c1y}, ${c2x} ${c2y}, ${p2.x} ${p2.y}`);
+    }
+    return segs.join(" ");
+  }
+
+  const d = strokePath(pts);
+
+  // Gradient fill under the curve for readability
+  function hexToRgba(hex: string, a: number) {
+    const m = /^#?([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(hex);
+    if (!m) return `rgba(96,165,250,${a})`;
+    const r = parseInt(m[1], 16), g = parseInt(m[2], 16), b = parseInt(m[3], 16);
+    return `rgba(${r}, ${g}, ${b}, ${a})`;
+  }
+  const gid = React.useMemo(() => `spark-grad-${Math.random().toString(36).slice(2)}`,[ ]);
+  const gidSpike = React.useMemo(() => `spark-spike-${Math.random().toString(36).slice(2)}`,[ ]);
+  const clipId = React.useMemo(() => `spark-clip-${Math.random().toString(36).slice(2)}`,[ ]);
+  const yBottom = height - pad - Math.max(0, bottomLabelSpace);
+  const dFill = d ? `${d} L ${pts[pts.length - 1]?.x ?? pad} ${yBottom} L ${pts[0]?.x ?? pad} ${yBottom} Z` : "";
+  const maxIdx = data.length ? data.indexOf(Math.max(...data)) : -1;
+
+  return (
+    <svg width="100%" height={height} viewBox={`0 0 ${bw} ${height}`}
+      style={{ display: 'block' }}>
+      <defs>
+        <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={hexToRgba(color, 0.28)} />
+          <stop offset="100%" stopColor={hexToRgba(color, 0)} />
+        </linearGradient>
+        {typeof spikeAtIdx === 'number' ? (
+          <linearGradient id={gidSpike} gradientUnits="userSpaceOnUse" x1={sx(spikeAtIdx) - spikeWidthPx / 2} y1={0} x2={sx(spikeAtIdx) + spikeWidthPx / 2} y2={0}>
+            <stop offset="0%" stopColor={hexToRgba(spikeColor, 0)} />
+            <stop offset="50%" stopColor={hexToRgba(spikeColor, 0.32)} />
+            <stop offset="100%" stopColor={hexToRgba(spikeColor, 0)} />
+          </linearGradient>
+        ) : null}
+        <clipPath id={clipId}>
+          {dFill ? <path d={dFill} /> : <rect x={0} y={0} width={bw} height={height} />}
+        </clipPath>
+      </defs>
+      {/* time bands (x) */}
+      {xBands?.map((b, i) => {
+        const fx = (x: number) => (x <= 1 ? x * (n - 1) : x);
+        const x1 = sx(fx(b.fromX));
+        const x2 = sx(fx(b.toX));
+        const w = Math.max(0, x2 - x1);
+        return (
+          <rect key={`xb-${i}`} x={x1} y={pad} width={w} height={plotH}
+            fill={b.color} opacity={b.opacity ?? 0.08} />
+        );
+      })}
+      {/* bands in data units (y from bottom) */}
+       {bands?.map((b, i) => {
+        const y1 = sy(b.to);
+        const y2 = sy(b.from);
+        const h = Math.max(0, y2 - y1);
+        return (
+          <rect key={`yb-${i}`} x={0} y={y1} width={bw} height={h}
+            fill={b.color} opacity={b.opacity ?? 0.12} />
+        );
+      })}
+      {/* filled area under curve */}
+      {dFill ? <path d={dFill} fill={`url(#${gid})`} stroke="none" /> : null}
+      {/* spike highlight band(s) clipped under curve */}
+      {typeof spikeAtIdx === 'number' ? (
+        <rect clipPath={`url(#${clipId})`} x={sx(spikeAtIdx) - spikeWidthPx / 2} y={pad} width={spikeWidthPx} height={yBottom - pad} fill={`url(#${gidSpike})`} />
+      ) : null}
+      {Array.isArray(spikeIndices) ? spikeIndices.map((idx, i) => (
+        <rect key={`spk-${i}`} clipPath={`url(#${clipId})`} x={sx(idx) - spikeWidthPx / 2} y={pad} width={spikeWidthPx} height={yBottom - pad} fill={`url(#${gidSpike})`} />
+      )) : null}
+      {/* reference lines */}
+      {refLines?.map((r, i) => (
+        <g key={i}>
+          <line x1={0} x2={bw} y1={sy(r.y)} y2={sy(r.y)}
+            stroke={r.color || '#94a3b8'} strokeDasharray={r.dash || '4 3'} strokeWidth={1} />
+          {r.label ? (
+            <text x={bw - 4} y={sy(r.y) - 2} textAnchor="end" fontSize={10} fill={r.color || '#cbd5e1'}>
+              {r.label}
+            </text>
+          ) : null}
+        </g>
+      ))}
+      {/* highlight max spike */}
+      {highlightMax && maxIdx >= 0 ? (
+        <line x1={sx(maxIdx)} x2={sx(maxIdx)} y1={pad} y2={yBottom}
+          stroke={hexToRgba(color, 0.35)} strokeWidth={1} />
+      ) : null}
+      {/* x-axis ticks */}
+      {showXTicks ? (
+        <g>
+          {(() => {
+            const ticks: number[] = [];
+            const step = Math.max(1, xTickStep);
+            for (let i = 0; i < n; i += step) ticks.push(i);
+            if (ticks.length === 0 || ticks[ticks.length - 1] !== n - 1) ticks.push(n - 1);
+            return ticks.map((i, idx) => (
+              <g key={`t${idx}`}>
+                <line x1={sx(i)} x2={sx(i)} y1={yBottom + 2} y2={yBottom + 10}
+                  stroke="#94a3b8" strokeWidth={1} />
+                <text x={sx(i)} y={yBottom + 26} fontSize={9} textAnchor="middle" fill="#94a3b8">
+                  {xTickLabel ? xTickLabel(i) : `${String(i).padStart(2, '0')}:00`}
+                </text>
+              </g>
+            ));
+          })()}
+        </g>
+      ) : null}
+      {/* curve */}
+      <path d={d} fill="none" stroke={color} strokeWidth={strokeWidth} />
+    </svg>
+  );
+}
+
+// Small UI atoms for a cleaner look
+function Dot({ color = '#10b981', size = 8 }: { color?: string; size?: number }) {
+  return (
+    <span
+      style={{
+        display: 'inline-block',
+        width: size,
+        height: size,
+        borderRadius: size,
+        background: color,
+      }}
+    />
+  );
+}
+
+function Pill({
+  children,
+  color = 'rgba(255,255,255,0.06)',
+  text = '#e5e7eb',
+}: {
+  children: React.ReactNode;
+  color?: string;
+  text?: string;
+}) {
+  return (
+    <span
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 6,
+        padding: '6px 10px',
+        borderRadius: 999,
+        background: color,
+        color: text,
+        fontSize: 12,
+      }}
+    >
+      {children}
+    </span>
+  );
+}
+
 type SystemState = {
   id: string;
   label: string;
@@ -31,12 +264,408 @@ export default function OverlayPanel(): React.ReactElement {
   const [alertsEnabled, setAlertsEnabled] = useState(true);
   const [activeAlerts, setActiveAlerts] = useState<Record<string, string>>({});
   const [simulateIssue, setSimulateIssue] = useState(false);
+  // Track active DigitalPowerMeter highlights (optional; can be empty if using id-based fallback)
+  const [activeDpms, setActiveDpms] = useState<Array<{ floor: number; meter: 'A' | 'B'; zone: string }>>([]);
+  // Per-zone overrides (simulate events)
+  const [zoneOverrides, setZoneOverrides] = useState<Record<string, Partial<{ co2: number; pm25: number; kw: number }>>>({});
+  const [uiAlerts, setUiAlerts] = useState<string[]>([
+    '10:12 Voltage imbalance ≥2% on L3 (MTR_LV1)',
+    '09:55 CO₂ ≥1000 ppm in OpenOffice (15 min)'
+  ]);
   const [cityOpacity, setCityOpacity] = useState(1);
   const [cityGrey, setCityGrey] = useState(false);
   const [cityWhite, setCityWhite] = useState(true); // default to white style per request
   const [cutRadius, setCutRadius] = useState(480); // default reveal cutout radius to 480px
   const [panLocked, setPanLocked] = useState(true);
   const [selectedFloor, setSelectedFloor] = useState<number | 'all'>('all');
+
+  // Mock series data (24h @ 1h) with live fluctuation
+  function initPowerSeries() {
+    const out: number[] = [];
+    for (let h = 0; h < 24; h++) {
+      const dayPhase = Math.sin(((h - 6) / 24) * Math.PI * 2); // peak midday
+      const base = 160 + 80 * Math.max(0, dayPhase); // 160..240 base
+      const peakBoost = h >= 11 && h <= 16 ? 60 : 0; // lunch/early afternoon bump
+      const noise = (Math.sin(h * 1.7) + Math.cos(h * 0.8)) * 6;
+      out.push(Math.max(60, Math.min(380, base + peakBoost + noise)));
+    }
+    return out;
+  }
+  const [powerSeries, setPowerSeries] = useState<number[]>(() => initPowerSeries());
+
+  // Simple smoothing/lifting helpers to keep series readable and above low baselines
+  function smoothAndLift(
+    arr: number[],
+    window = 3,
+    lift = 0,
+    clampMin?: number,
+    clampMax?: number
+  ) {
+    const half = Math.floor(window / 2);
+    const sm: number[] = arr.map((_, i) => {
+      let s = 0,
+        c = 0;
+      for (let k = -half; k <= half; k++) {
+        const j = i + k;
+        if (j >= 0 && j < arr.length) {
+          s += arr[j];
+          c++;
+        }
+      }
+      let v = s / Math.max(1, c) + lift;
+      if (clampMin !== undefined) v = Math.max(clampMin, v);
+      if (clampMax !== undefined) v = Math.min(clampMax, v);
+      return v;
+    });
+    return sm;
+  }
+
+  function initCo2Series() {
+    const raw: number[] = [];
+    for (let h = 0; h < 24; h++) {
+      const occ = h >= 8 && h <= 19 ? 1 : 0.45; // slightly higher off-hours baseline
+      const wave = 520 + 520 * Math.max(0, Math.sin(((h - 9) / 24) * Math.PI * 2));
+      const noise = (Math.sin(h * 2.1) - Math.cos(h * 1.3)) * 18;
+      raw.push(wave * occ + noise);
+    }
+    return smoothAndLift(raw, 3, 120, 500, 1500);
+  }
+  const [co2Series, setCo2Series] = useState<number[]>(() => initCo2Series());
+
+  function initPm25Series() {
+    const raw: number[] = [];
+    for (let h = 0; h < 24; h++) {
+      const bg = 12 + 10 * Math.max(0, Math.sin(((h - 7) / 24) * Math.PI * 2));
+      const spike = (h === 7 || h === 18) ? 12 : 0;
+      const noise = (Math.sin(h * 0.9) + Math.cos(h * 1.4)) * 2;
+      raw.push(bg + spike + noise);
+    }
+    return smoothAndLift(raw, 3, 3, 6, 60);
+  }
+  const [pm25Series, setPm25Series] = useState<number[]>(() => initPm25Series());
+
+  // Live fluctuation: drift towards baseline + jitter, shifting window every few seconds
+  const powerTickRef = React.useRef(24);
+  const co2TickRef = React.useRef(24);
+  const pmTickRef = React.useRef(24);
+  useEffect(() => {
+    if (!running) return;
+    const id = setInterval(() => {
+      setPowerSeries((prev) => {
+        const h = powerTickRef.current % 24;
+        const dayPhase = Math.sin(((h - 6) / 24) * Math.PI * 2);
+        const base = 160 + 80 * Math.max(0, dayPhase);
+        const peakBoost = h >= 11 && h <= 16 ? 60 : 0;
+        const baseline = Math.max(60, Math.min(380, base + peakBoost));
+        const last = prev[prev.length - 1] ?? baseline;
+        const drift = (baseline - last) * 0.25 + (Math.random() - 0.5) * 3.5;
+        const next = Math.max(60, Math.min(380, last + drift));
+        powerTickRef.current++;
+        return prev.length ? [...prev.slice(1), next] : [next];
+      });
+      setCo2Series((prev) => {
+        const h = co2TickRef.current % 24;
+        const occ = h >= 8 && h <= 19 ? 1 : 0.5;
+        const wave = 520 + 520 * Math.max(0, Math.sin(((h - 9) / 24) * Math.PI * 2));
+        const baseline = wave * occ + 120;
+        const last = prev[prev.length - 1] ?? baseline;
+        const drift = (baseline - last) * 0.18 + (Math.random() - 0.5) * 10;
+        const next = Math.max(500, Math.min(1500, last + drift));
+        co2TickRef.current++;
+        return prev.length ? [...prev.slice(1), next] : [next];
+      });
+      setPm25Series((prev) => {
+        const h = pmTickRef.current % 24;
+        const bg = 12 + 10 * Math.max(0, Math.sin(((h - 7) / 24) * Math.PI * 2));
+        const baseline = bg + (h === 7 || h === 18 ? 12 : 0) + 3;
+        const last = prev[prev.length - 1] ?? baseline;
+        const drift = (baseline - last) * 0.2 + (Math.random() - 0.5) * 1.2;
+        const next = Math.max(6, Math.min(60, last + drift));
+        pmTickRef.current++;
+        return prev.length ? [...prev.slice(1), next] : [next];
+      });
+    }, 2500);
+    return () => clearInterval(id);
+  }, [running]);
+
+  const pNow = powerSeries[powerSeries.length - 1] ?? 0; // legacy global series
+  const pPeak = Math.max(...powerSeries);
+  const p95 = useMemo(() => {
+    const sorted = [...powerSeries].sort((a, b) => a - b);
+    const idx = Math.floor(0.95 * (sorted.length - 1));
+    return sorted[idx] ?? pPeak;
+  }, [powerSeries]);
+  const todayKWh = useMemo(() => powerSeries.reduce((a, b) => a + b, 0), [powerSeries]);
+
+  // Zones and helpers declared before any memo that uses them
+  type Zone = { name: string; floor: number };
+  const zones: Zone[] = useMemo(
+    () => [
+      { name: 'OpenOffice', floor: 4 },
+      { name: 'Meeting A', floor: 3 },
+      { name: 'Meeting B', floor: 2 },
+      { name: 'Lobby', floor: 1 },
+      { name: 'Server Room', floor: 5 },
+      { name: 'Pantry', floor: 3 },
+      { name: 'Cafeteria', floor: 1 },
+      { name: 'Gym', floor: 2 },
+      { name: 'Lab', floor: 2 },
+      { name: 'Executive Office', floor: 5 },
+    ],
+    []
+  );
+
+  function seeded(name: string) {
+    // simple deterministic pseudo-random from string
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < name.length; i++) {
+      h ^= name.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (min: number = 0, max: number = 1): number => {
+      h ^= h << 13; h ^= h >>> 17; h ^= h << 5;
+      const u = (h >>> 0) / 0xffffffff;
+      return min + u * (max - min);
+    };
+  }
+
+  type ZoneSnapshot = {
+    name: string;
+    floor: number;
+    co2: number;
+    pm25: number;
+    temp: number;
+    rh: number;
+    iaq: 'ok' | 'warn' | 'crit';
+    kw: number;
+    trend: 'up' | 'flat' | 'down';
+  };
+
+  // Derive per-zone current snapshots for all zones (not just worst 5)
+  const zonesAll = useMemo<ZoneSnapshot[]>(() => {
+    const lastIdx = co2Series.length - 1;
+    const prevIdx = Math.max(0, lastIdx - 1);
+    return zones.map((z) => {
+      const rand = seeded(z.name);
+      const baseC = co2Series[lastIdx] ?? 600;
+      const w = rand(0, 1);
+      let c = baseC * (0.95 + 0.6 * w) + rand(-40, 200 * (0.5 + w));
+      c = Math.max(500, Math.min(1500, c));
+      let p = (pm25Series[lastIdx] ?? 12) + rand(-4, 6);
+      const t = 23.5 + rand(-0.8, 1.6);
+      const h = 48 + rand(-6, 10);
+      let kw = 0.8 + rand(0, 1.0);
+      const ov = zoneOverrides[z.name];
+      if (ov?.co2 !== undefined) c = ov.co2;
+      if (ov?.pm25 !== undefined) p = ov.pm25;
+      if (ov?.kw !== undefined) kw = ov.kw;
+      const dc = (co2Series[lastIdx] ?? 0) - (co2Series[prevIdx] ?? 0) + rand(-20, 20);
+      const trend: ZoneSnapshot['trend'] = dc > 15 ? 'up' : dc < -15 ? 'down' : 'flat';
+      let iaq: ZoneSnapshot['iaq'] = c > 1200 || p > 35 ? 'crit' : c > 1000 || p > 25 ? 'warn' : 'ok';
+      // Escalate severity based on power overload thresholds to bubble up in worst zones
+      if (kw >= 3.0) iaq = 'crit';
+      else if (kw >= 2.4 && iaq === 'ok') iaq = 'warn';
+      return { name: z.name, floor: z.floor, co2: Math.round(c), pm25: Math.round(p), temp: Math.round(t * 10) / 10, rh: Math.round(h), iaq, kw: Math.max(0, Math.round(kw)), trend };
+    });
+  }, [zones, co2Series, pm25Series, zoneOverrides]);
+
+  // Sum of all rooms' current power as kW Now
+  const kwNow = useMemo(() => zonesAll.reduce((s, z) => s + (z.kw || 0), 0), [zonesAll]);
+
+  // Define a dynamic "contract" as 2 kW per room for sensitivity
+  const contractKW = Math.max(4, zones.length * 2);
+
+  // Build synthetic per-room hourly series and sum across rooms for "rooms Today kWh" and peak
+  const roomsPowerSeries = useMemo<number[]>(() => {
+    const hours = 24;
+    const sum: number[] = Array.from({ length: hours }, () => 0);
+    zones.forEach((z) => {
+      const rand = seeded(z.name);
+      for (let h = 0; h < hours; h++) {
+        // Scale global profile to per-room low-usage envelope
+        const base = (powerSeries[h] ?? 0) / 60; // scale down
+        const factor = 0.9 + rand(0, 0.25);
+        const val = Math.max(0.4, Math.min(1.8, base * factor));
+        sum[h] += val;
+      }
+      // Apply current override to the most recent hour
+      const ov = zoneOverrides[z.name];
+      if (ov?.kw !== undefined) {
+        const h = hours - 1;
+        const baseline = Math.max(0.4, Math.min(1.8, (powerSeries[h] ?? 0) / 60 * (0.9 + rand(0, 0.25)) ));
+        sum[h] += Math.max(0, ov.kw - baseline);
+      }
+    });
+    return sum;
+  }, [zones, powerSeries, zoneOverrides]);
+
+  const roomsTodayKWh = useMemo(() => roomsPowerSeries.reduce((a, b) => a + b, 0), [roomsPowerSeries]);
+  // Cumulative energy over the day (kWh-ish from hourly bins)
+  const totalEnergySeries = useMemo<number[]>(() => {
+    let acc = 0;
+    return roomsPowerSeries.map((v) => (acc += v));
+  }, [roomsPowerSeries]);
+  const roomsPeakKW = useMemo(() => Math.max(...roomsPowerSeries), [roomsPowerSeries]);
+
+  // Average per-hour CO2 and PM2.5 across rooms (24h series)
+  const avgCo2Series = useMemo<number[]>(() => {
+    const hours = 24;
+    const out: number[] = [];
+    for (let h = 0; h < hours; h++) {
+      let sum = 0;
+      zones.forEach((z) => {
+        const rand = seeded(z.name);
+        const v = (co2Series[h] ?? 600) * (1.0 + rand(0, 0.25)) + 60 * (rand(0, 1) - 0.5);
+        sum += Math.max(380, Math.min(1500, v));
+      });
+      out.push(sum / Math.max(1, zones.length));
+    }
+    return out;
+  }, [zones, co2Series]);
+
+  const avgPmSeries = useMemo<number[]>(() => {
+    const hours = 24;
+    const out: number[] = [];
+    for (let h = 0; h < hours; h++) {
+      let sum = 0;
+      zones.forEach((z) => {
+        const rand = seeded(z.name);
+        const v = (pm25Series[h] ?? 12) * (1.0 + rand(0, 0.35)) + 4 * (rand(0, 1) - 0.5);
+        sum += Math.max(0, Math.min(60, v));
+      });
+      out.push(sum / Math.max(1, zones.length));
+    }
+    return out;
+  }, [zones, pm25Series]);
+  const avgCo2Now = avgCo2Series[avgCo2Series.length - 1] ?? 0;
+  const avgPmNow = avgPmSeries[avgPmSeries.length - 1] ?? 0;
+
+  const co2Now = co2Series[co2Series.length - 1] ?? 0;
+  const pm25Now = pm25Series[pm25Series.length - 1] ?? 0;
+
+  // Return to default material for any DPM whose zone power is now <= 2 kW
+  useEffect(() => {
+    // If we have tracked active DPMs (floor+meter), prefer clearing by that mapping
+    if (activeDpms && activeDpms.length) {
+      let removed = false;
+      setActiveDpms((prev) => {
+        const next: typeof prev = [];
+        for (const entry of prev) {
+          const z = zonesAll.find((zz) => zz.name === entry.zone);
+          if (z && (z.kw || 0) <= 2) {
+            // Clear highlight in 3D once when condition met
+            window.dispatchEvent(
+              new CustomEvent('ems-return-default-dpm', { detail: { floor: entry.floor, meter: entry.meter } })
+            );
+            removed = true;
+          } else {
+            next.push(entry);
+          }
+        }
+        // Only change state if list actually changed to avoid render loops
+        return removed ? next : prev;
+      });
+      return;
+    }
+    // Fallback: legacy id-based return (no state changes here)
+    zonesAll.forEach((z, idx) => {
+      if ((z.kw || 0) <= 2) {
+        window.dispatchEvent(new CustomEvent('ems-return-default-dpm', { detail: { id: idx + 1 } }));
+      }
+    });
+  }, [zonesAll, activeDpms]);
+
+  function fmtNum(n: number) {
+    if (n >= 1_000_000) return (n / 1_000_000).toFixed(2) + 'M';
+    if (n >= 10_000) return Math.round(n / 1000) + 'k';
+    if (n >= 1000) return (n / 1000).toFixed(2) + 'k';
+    return n.toFixed(1);
+  }
+
+  // Helpers for time labels and statuses
+  function indexOfMax(a: number[]): number {
+    if (!a.length) return -1;
+    let idx = 0;
+    for (let i = 1; i < a.length; i++) if (a[i] > a[idx]) idx = i;
+    return idx;
+  }
+  const hourLabel = (i: number) => `${String(i).padStart(2, '0')}:00`;
+  const pMaxIdx = indexOfMax(powerSeries);
+  const cMaxIdx = indexOfMax(co2Series);
+  const pmMaxIdx = indexOfMax(pm25Series);
+
+  function asStatus(label: string, color: string) { return { label, color }; }
+  function powerStatus(v: number) {
+    const pct = v / Math.max(1, contractKW); // vs dynamic contract
+    if (pct <= 0.5) return asStatus('Excellent', '#10b981');
+    if (pct <= 0.7) return asStatus('Good', '#22c55e');
+    if (pct <= 0.85) return asStatus('Moderate', '#eab308');
+    if (pct <= 1.0) return asStatus('Bad', '#f59e0b');
+    return asStatus('Really bad', '#ef4444');
+  }
+
+  
+  function co2Status(v: number) {
+    if (v <= 600) return asStatus('Excellent', '#10b981');
+    if (v <= 800) return asStatus('Good', '#22c55e');
+    if (v <= 1000) return asStatus('Moderate', '#eab308');
+    if (v <= 1200) return asStatus('Bad', '#f59e0b');
+    return asStatus('Really bad', '#ef4444');
+  }
+  function pmStatus(v: number) {
+    if (v <= 10) return asStatus('Excellent', '#10b981');
+    if (v <= 15) return asStatus('Good', '#22c55e');
+    if (v <= 25) return asStatus('Moderate', '#eab308');
+    if (v <= 35) return asStatus('Bad', '#f59e0b');
+    return asStatus('Really bad', '#ef4444');
+  }
+
+  // Aggregate IAQ score status helper (0..100; higher is better)
+  function iaqScoreStatus(score: number) {
+    if (score >= 85) return asStatus('Excellent', '#10b981');
+    if (score >= 70) return asStatus('Good', '#22c55e');
+    if (score >= 55) return asStatus('Moderate', '#eab308');
+    if (score >= 40) return asStatus('Bad', '#f59e0b');
+    return asStatus('Really bad', '#ef4444');
+  }
+
+  // (zones and helpers declared above)
+
+  const worstZones = useMemo<ZoneSnapshot[]>(() => {
+    const lastIdx = co2Series.length - 1;
+    const prevIdx = Math.max(0, lastIdx - 1);
+    const out: ZoneSnapshot[] = zones.map((z) => {
+      const rand = seeded(z.name);
+      const baseC = co2Series[lastIdx] ?? 600;
+      // Increase sensitivity: bias per-zone CO2 upward based on a seeded weight
+      const w = rand(0, 1); // 0..1
+      let c = baseC * (0.95 + 0.6 * w) + rand(-40, 200 * (0.5 + w));
+      c = Math.max(500, Math.min(1500, c));
+      let p = (pm25Series[lastIdx] ?? 12) + rand(-4, 6);
+      const t = 23.5 + rand(-0.8, 1.6);
+      const h = 48 + rand(-6, 10);
+      // DigitalPowerMeter usage target: keep below 2 kW by default
+      let kw = 0.8 + rand(0, 1.0); // 0.8 .. 1.8 kW
+      const ov = zoneOverrides[z.name];
+      if (ov?.co2 !== undefined) c = ov.co2;
+      if (ov?.pm25 !== undefined) p = ov.pm25;
+      if (ov?.kw !== undefined) kw = ov.kw;
+      const dc = (co2Series[lastIdx] ?? 0) - (co2Series[prevIdx] ?? 0) + rand(-20, 20);
+      const trend: ZoneSnapshot['trend'] = dc > 15 ? 'up' : dc < -15 ? 'down' : 'flat';
+      const iaq: ZoneSnapshot['iaq'] = c > 1200 || p > 35 ? 'crit' : c > 1000 || p > 25 ? 'warn' : 'ok';
+      return { name: z.name, floor: z.floor, co2: Math.round(c), pm25: Math.round(p), temp: Math.round(t * 10) / 10, rh: Math.round(h), iaq, kw: Math.max(0, Math.round(kw)), trend };
+    });
+    // sort by severity then CO2 desc
+    out.sort((a, b) => {
+      const sev = (x: ZoneSnapshot) => (x.iaq === 'crit' ? 2 : x.iaq === 'warn' ? 1 : 0);
+      const ds = sev(b) - sev(a);
+      if (ds !== 0) return ds;
+      return b.co2 - a.co2;
+    });
+    return out.slice(0, 5);
+  }, [zones, co2Series, pm25Series, zoneOverrides]);
+
+  const overallStatus = worstZones.some((z) => z.iaq === 'crit') ? '⛔' : worstZones.some((z) => z.iaq === 'warn') ? '⚠️' : 'OK';
 
   // Singapore clock and location
   // initialize to empty string so server and client render the same placeholder
@@ -48,7 +677,7 @@ export default function OverlayPanel(): React.ReactElement {
     const update = () =>
       setSgTime(
         new Date().toLocaleString("en-GB", {
-          timeZone: "UTC",
+          timeZone: "Asia/Singapore",
           weekday: "short",
           year: "numeric",
           month: "short",
@@ -129,6 +758,21 @@ export default function OverlayPanel(): React.ReactElement {
     const id = setInterval(fetchWeather, 10 * 60 * 1000);
     return () => clearInterval(id);
   }, []);
+
+  // Ensure sensors are visible by default on load
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('ems-toggle-aqs', { detail: { on: true } }));
+    window.dispatchEvent(new CustomEvent('ems-toggle-dpm', { detail: { on: true } }));
+    // Ensure equipment overlays (if any) are visible too
+    window.dispatchEvent(new CustomEvent('ems-toggle-hvac', { detail: { on: true } }));
+    window.dispatchEvent(new CustomEvent('ems-toggle-pipes', { detail: { on: true } }));
+  }, []);
+
+  // Compute a display-friendly last sync time; updates when sgTime ticks
+  const lastSync = useMemo(
+    () => new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Singapore' }),
+    [sgTime]
+  );
 
   // ensure ThreeScene knows the initial pan lock state
   useEffect(() => {
@@ -264,6 +908,64 @@ export default function OverlayPanel(): React.ReactElement {
     };
   }, [simulateIssue]);
 
+  const [activeDpm, setActiveDpm] = useState<{ id?: number; zone: string; floor?: number; meter?: 'A'|'B' } | null>(null);
+
+  function simulateRandomDpmOverload() {
+    // Pick a random zone first, then map to its floor
+    const zi = Math.floor(Math.random() * Math.max(1, zones.length));
+    const z = zones[zi];
+    const zname = z.name;
+    const floor = z.floor; // 1-based floor index expected by ThreeScene
+    const meter: 'A' | 'B' = Math.random() < 0.5 ? 'A' : 'B';
+    const ts = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    const msg = `${ts} Digital meter ${meter} in ${zname} overload ≥ 2 kW`;
+    setUiAlerts((prev) => [msg, ...prev].slice(0, 6));
+    window.dispatchEvent(new CustomEvent('ems-alert', { detail: { id: `dpm-${floor}-${meter}`, active: true, message: msg } }));
+    // Boost only this zone's power so UI (worst zones) matches the highlighted meter's floor
+    setZoneOverrides((prev) => ({
+      ...prev,
+      [zname]: { ...(prev[zname] || {}), kw: Number((2.4 + Math.random() * 0.8).toFixed(2)) },
+    }));
+    // Ask 3D to highlight the DPM sensor by (floor, meter) for a reliable match
+    window.dispatchEvent(new CustomEvent('ems-highlight-dpm', { detail: { floor, meter, color: 0xff0000 } }));
+    setActiveDpm({ zone: zname, floor, meter });
+    // Track active DPM highlight so we can auto-clear when zone power drops <= 2 kW
+    setActiveDpms((prev) => [...prev, { floor, meter, zone: zname }]);
+  }
+
+  // Clicking an alert should focus the related floor if we can infer it
+  function onAlertClick(text: string) {
+    // Try to match by zone name first
+    let targetFloor: number | null = null;
+    for (const z of zones) {
+      if (text.includes(z.name)) { targetFloor = z.floor; break; }
+    }
+    // Fallback: parse L<digit> (e.g., L3)
+    if (targetFloor === null) {
+      const m = text.match(/\bL(\d)\b/);
+      if (m) targetFloor = parseInt(m[1], 10);
+    }
+    if (targetFloor !== null) {
+      setSelectedFloor(targetFloor as number);
+      window.dispatchEvent(new CustomEvent('ems-show-floor', { detail: { floor: targetFloor } }));
+    }
+  }
+
+  function simulateBadAir() {
+    const zi = Math.floor(Math.random() * zones.length);
+    const zname = zones[zi].name;
+    // set high CO₂ and PM₂.₅ for this zone
+    const co2 = 1300 + Math.round(Math.random() * 200);
+    const pm = 35 + Math.round(Math.random() * 20);
+    setZoneOverrides((prev) => ({
+      ...prev,
+      [zname]: { ...(prev[zname] || {}), co2, pm25: pm },
+    }));
+    const ts = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    const msg = `${ts} IAQ high in ${zname} (CO₂ ≥1000 ppm / PM₂.₅ ≥25µg/m³)`;
+    setUiAlerts((prev) => [msg, ...prev].slice(0, 6));
+  }
+
   return (
     <>
       {/* Top black bar with Singapore date/time and location */}
@@ -296,7 +998,7 @@ export default function OverlayPanel(): React.ReactElement {
           <span>{sgLocation}</span>
         </div>
         <div style={{ opacity: 0.95, display: 'flex', gap: 12, alignItems: 'center' }}>
-          <div>{sgTime ? `${sgTime} UTC` : '-'}</div>
+          <div>{sgTime ? `${sgTime} SGT` : '-'}</div>
           <div style={{ fontSize: 13, opacity: 0.9 }}>
             {weatherLoading ? (
               "…"
@@ -315,266 +1017,194 @@ export default function OverlayPanel(): React.ReactElement {
         </div>
       </div>
 
-      <aside
+      <aside className="ems-scroll"
         style={{
           position: "fixed",
           left: 18,
           top: 64,
-        width: 340,
-        maxWidth: "36vw",
-        background: "rgba(0,0,0,0.7)",
-        backdropFilter: 'blur(8px)',
-        WebkitBackdropFilter: ('blur(8px)' as any),
-        border: '1px solid rgba(255,255,255,0.06)',
-        boxShadow: "0 12px 40px rgba(0,0,0,0.6)",
-        borderRadius: 12,
-        padding: 16,
-        zIndex: 40,
-        color: '#fff',
-        fontFamily: "Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial",
-      }}
-    >
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-        <h3 style={{ margin: 0, fontSize: 16, color: '#fff' }}>Energy Management</h3>
-        <div style={{ fontSize: 12, color: "#e5e7eb" }}>Total {totalKW.toFixed(2)} kW</div>
-      </div>
+          width: "min(420px, 46vw)",
+          maxWidth: "96vw",
+          background: "rgba(0,0,0,0.7)",
+          backdropFilter: 'blur(8px)',
+          WebkitBackdropFilter: ('blur(8px)' as any),
+          border: '1px solid rgba(255,255,255,0.06)',
+          boxShadow: "0 12px 40px rgba(0,0,0,0.6)",
+          borderRadius: 12,
+          padding: 16,
+          zIndex: 40,
+          color: '#fff',
+          maxHeight: 'calc(100vh - 96px)',
+          overflowY: 'auto',
+          overflowX: 'hidden',
+          fontFamily: "Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial",
+        }}
+      >
+        {/* Top status/filter bar (minimal) */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            {/* <Pill>Site ▾</Pill>
+            <Pill>Today ▾</Pill> */}
+            <Pill color="rgba(16,185,129,0.18)" text="#d1fae5">
+              <Dot color={overallStatus === '⛔' ? '#ef4444' : overallStatus === '⚠️' ? '#f59e0b' : '#10b981'} />
+              <span style={{ color: '#ecfeff' }}>Status</span>
+              <span style={{ opacity: 0.9 }}>{overallStatus}</span>
+            </Pill>
+          </div>
+          <div style={{ fontSize: 12, color: '#cbd5e1' }}>Last sync {lastSync}</div>
+        </div>
 
-      <div style={{ marginTop: 12, display: "grid", gap: 10 }}>
-        {systems.map((s) => (
-          <div key={s.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-            <div>
-              <div style={{ fontSize: 13, fontWeight: 600, color: '#fff' }}>{s.label}</div>
-              <div style={{ fontSize: 12, color: "#d1d5db" }}>{s.enabled ? `${s.value.toFixed(2)} kW` : "Disabled"}</div>
+        {/* KPIs (clean, end-user friendly) */}
+        <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ fontSize: 12, color: '#cbd5e1' }}>Power</div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+          {/* Energy Consumption (Now) */}
+          <div style={{ border: '1px solid rgba(255,255,255,0.06)', borderRadius: 12, padding: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div style={{ fontSize: 12, color: '#cbd5e1' }}>Energy Consumption</div>
+              {(() => { const st = powerStatus(kwNow); return (
+                <Pill color="rgba(255,255,255,0.06)" text="#e5e7eb"><Dot color={st.color} /><span>{st.label}</span></Pill>
+              ); })()}
             </div>
-            <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6 }}>
-              <button onClick={() => toggleSystem(s.id)} style={{ padding: "6px 10px", background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.06)', color: '#fff', borderRadius: 6 }}>{s.enabled ? "On" : "Off"}</button>
-              <div style={{ fontSize: 11, color: "#d1d5db" }}>{s.enabled ? "Active" : "—"}</div>
+            <div style={{ fontSize: 22, fontWeight: 700, marginTop: 2 }}>{kwNow.toFixed(1)} kW</div>
+            <div style={{ marginTop: 8 }}>
+              <Sparkline
+                data={powerSeries}
+                width={360}
+                height={72}
+                color="#60a5fa"
+                yMin={60}
+                yMax={380}
+                spikeAtIdx={pMaxIdx}
+                showXTicks
+                xTickStep={6}
+                xTickLabel={(i)=>`${String(i).padStart(2,'0')}:00`}
+                bottomLabelSpace={30}
+              />
             </div>
           </div>
-        ))}
-      </div>
 
-      <div style={{ marginTop: 12, display: "flex", alignItems: "center", gap: 8 }}>
-        <label style={{ fontSize: 13, marginRight: 8, color: '#fff' }}>Alerts</label>
-      {/* Bottom center control panel for city style, pan lock and cutout radius */}
-  <div style={{ position: 'relative', marginTop: 12, zIndex: 45, width: '100%', display: 'none' }}>
-        <div style={{ background: 'rgba(255,255,255,0.96)', boxShadow: '0 8px 20px rgba(2,6,23,0.08)', borderRadius: 12, padding: 12, display: 'flex', gap: 12, alignItems: 'center', width: '100%' }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ fontSize: 13, fontWeight: 600 }}>City style</div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              {/* <button onClick={() => setCityGrey((v) => !v)} style={{ padding: '6px 10px' }}>{cityGrey ? 'Original' : 'Grey'}</button> */}
-              <button onClick={() => setCityWhite((v) => !v)} style={{ padding: '6px 10px' }}>{cityWhite ? 'Colored' : 'White'}</button>
+          {/* Total Energy Consumption (Today) */}
+          <div style={{ border: '1px solid rgba(255,255,255,0.06)', borderRadius: 12, padding: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div style={{ fontSize: 12, color: '#cbd5e1' }}>Total Energy Consumption</div>
+            </div>
+            <div style={{ fontSize: 22, fontWeight: 700, marginTop: 2 }}>{fmtNum(roomsTodayKWh)} kWh</div>
+            <div style={{ marginTop: 8 }}>
+              <Sparkline
+                data={totalEnergySeries}
+                width={200}
+                height={56}
+                color="#4ade80"
+                yMin={0}
+                yMax={Math.max(1, roomsTodayKWh)}
+                showXTicks
+                xTickStep={6}
+                xTickLabel={(i)=>`${String(i).padStart(2,'0')}:00`}
+                bottomLabelSpace={18}
+              />
+            </div>
+            <div style={{ marginTop: 8, fontSize: 11, color: '#94a3b8' }}>Cumulative 24h</div>
+          </div>
+          </div>
+
+          <div style={{ fontSize: 12, color: '#cbd5e1' }}>IAQ</div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+
+          {/* CO2 */}
+          <div style={{ border: '1px solid rgba(255,255,255,0.06)', borderRadius: 12, padding: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: 12, color: '#cbd5e1' }}>Avg CO₂ (rooms)</span>
+              {(() => { const st = co2Status(avgCo2Now); return (
+                <Pill color="rgba(255,255,255,0.06)" text="#e5e7eb"><Dot color={st.color} /><span>{st.label}</span></Pill>
+              ); })()}
+            </div>
+            <div style={{ fontSize: 12, color: '#e5e7eb' }}>{Math.round(avgCo2Now)} ppm</div>
+            <div style={{ marginTop: 8 }}>
+              <Sparkline data={avgCo2Series} width={200} height={56} color="#22c55e" yMin={380} yMax={1500} spikeAtIdx={cMaxIdx} showXTicks xTickStep={6} xTickLabel={(i)=>`${String(i).padStart(2,'0')}:00`} bottomLabelSpace={18} />
             </div>
           </div>
-            {/* Floor view buttons (moved inside this panel so UI is bottom-right) */}
-            <div style={{ display: 'flex', gap: 8, flexDirection: 'column', marginLeft: 'auto' }}>
-              {[1,2,3,4,5].map((n) => (
-                <button
-                  key={n}
-                  onClick={() => {
-                    setSelectedFloor(n);
-                    window.dispatchEvent(new CustomEvent('ems-show-floor', { detail: { floor: n } }));
-                  }}
-                  style={{
-                    padding: '8px 10px',
-                    borderRadius: 8,
-                    background: selectedFloor === n ? '#fff' : 'rgba(0,0,0,0.7)',
-                    color: selectedFloor === n ? '#111827' : '#fff',
-                    border: selectedFloor === n ? '1px solid rgba(0,0,0,0.08)' : '1px solid rgba(255,255,255,0.06)',
-                    boxShadow: selectedFloor === n ? '0 6px 14px rgba(0,0,0,0.6)' : 'none',
-                  }}
+
+          {/* PM2.5 */}
+          <div style={{ border: '1px solid rgba(255,255,255,0.06)', borderRadius: 12, padding: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: 12, color: '#cbd5e1' }}>Avg PM₂.₅ (rooms)</span>
+              {(() => { const st = pmStatus(avgPmNow); return (
+                <Pill color="rgba(255,255,255,0.06)" text="#e5e7eb"><Dot color={st.color} /><span>{st.label}</span></Pill>
+              ); })()}
+            </div>
+            <div style={{ fontSize: 12, color: '#e5e7eb' }}>{Math.round(avgPmNow)} µg/m³</div>
+            <div style={{ marginTop: 8 }}>
+              <Sparkline data={avgPmSeries} width={200} height={56} color="#eab308" yMin={0} yMax={50} spikeAtIdx={pmMaxIdx} showXTicks xTickStep={6} xTickLabel={(i)=>`${String(i).padStart(2,'0')}:00`} bottomLabelSpace={18} />
+            </div>
+          </div>
+          </div>
+        </div>
+
+        {/* Trends removed per request to give vertical space to KPI graphs */}
+
+        {/* Worst zones (clean list) */}
+        <div style={{ marginTop: 12, border: '1px solid rgba(255,255,255,0.06)', borderRadius: 12, padding: 12 }}>
+          <div style={{ fontSize: 12, color: '#cbd5e1', marginBottom: 8 }}>Worst zones</div>
+          <div style={{ display: 'grid', gap: 8 }}>
+            {worstZones.map((z) => {
+              const zr = seeded(z.name);
+              // Bias toward moderate/worse by lifting baseline
+              const seriesC = co2Series.map((v, i) => Math.max(380, Math.min(1500, v * (1.0 + zr(0, 0.25)) + 60)));
+              const seriesP = pm25Series.map((v, i) => Math.max(0, Math.min(60, v * (1.0 + zr(0, 0.35)) + 4)));
+              // Per-zone power sparkline: keep within ~0.4..1.8 kW for DPM
+              const seriesKW = powerSeries.map((v)=> {
+                const val = (v/60) * (0.9 + zr(0,0.2));
+                return Math.max(0.4, Math.min(1.8, val));
+              });
+              const co2SpikeIdx = seriesC.map((v, i) => ({ v, i })).filter(o => o.v > 1000).map(o => o.i);
+              const pmSpikeIdx = seriesP.map((v, i) => ({ v, i })).filter(o => o.v > 25).map(o => o.i);
+              const stC = co2Status(z.co2);
+              const stP = pmStatus(z.pm25);
+              const statusRank = (s: string) => ({ 'Excellent': 0, 'Good': 1, 'Moderate': 2, 'Bad': 3, 'Really bad': 4 }[s] ?? 2);
+              const worse = statusRank(stC.label) >= statusRank(stP.label) ? stC : stP;
+              return (
+                <div
+                  key={`${z.name}-${z.floor}`}
+                  onClick={() => { setSelectedFloor(z.floor); window.dispatchEvent(new CustomEvent('ems-show-floor', { detail: { floor: z.floor } })); }}
+                  style={{ display: 'grid', gridTemplateColumns: '1fr', rowGap: 6, cursor: 'pointer' }}
+                  title={`Go to floor F${z.floor}`}
                 >
-                  {`F${n}`}
-                </button>
-              ))}
-              <button
-                onClick={() => {
-                  setSelectedFloor('all');
-                  window.dispatchEvent(new CustomEvent('ems-show-floor', { detail: { floor: 'all' } }));
-                <button onClick={() => window.dispatchEvent(new CustomEvent('ems-toggle-assets'))} style={{ padding: "6px 10px" }}>Assets</button>
-                }}
-                style={{
-                  padding: '8px 10px',
-                  borderRadius: 8,
-                  background: selectedFloor === 'all' ? '#fff' : 'rgba(0,0,0,0.7)',
-                  color: selectedFloor === 'all' ? '#111827' : '#fff',
-                  border: selectedFloor === 'all' ? '1px solid rgba(0,0,0,0.08)' : '1px solid rgba(255,255,255,0.06)',
-                  boxShadow: selectedFloor === 'all' ? '0 6px 14px rgba(0,0,0,0.6)' : 'none',
-                }}
-              >
-                All
-              </button>
-            </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ fontSize: 13, fontWeight: 600 }}>Pan</div>
-            <div>
-              <button
-                onClick={() => {
-                  setPanLocked((p) => {
-                    const next = !p;
-                    window.dispatchEvent(new CustomEvent('ems-set-pan-locked', { detail: { locked: next } }));
-                    return next;
-                  });
-                }}
-                style={{ padding: '6px 10px' }}
-              >
-                {panLocked ? 'Locked' : 'Unlocked'}
-              </button>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1 }}>
-            <div style={{ fontSize: 13, fontWeight: 600 }}>Reveal cutout radius</div>
-            <input type="range" min={40} max={480} step={1} value={cutRadius} onChange={(e) => setCutRadius(Number(e.target.value))} style={{ width: '100%' }} />
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-              <span>40 px</span>
-              <span>{cutRadius.toFixed(0)} px</span>
-              <span>480 px</span>
-            </div>
+                  <div style={{ display: 'flex', flexDirection: 'column' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <div style={{ fontWeight: 600 }}>{z.name}</div>
+                      <Pill>F{z.floor}</Pill>
+                      <Pill><Dot color={worse.color} /><span>{worse.label}</span></Pill>
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 10, alignItems: 'center', marginTop: 4 }}>
+                      <div style={{ display: 'grid', gap: 6 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: '#cbd5e1' }}>
+                          <span>CO₂</span>
+                          <span>{z.co2} ppm</span>
+                        </div>
+                        {(() => { const st = co2Status(z.co2); const idx = { 'Excellent': 0, 'Good': 1, 'Moderate': 2, 'Bad': 3, 'Really bad': 4 }[st.label] ?? 2; return (
+                          <input type="range" min={0} max={4} step={1} readOnly value={idx} style={{ width: '100%', accentColor: st.color as any }} />
+                        ); })()}
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: '#cbd5e1' }}>
+                          <span>PM₂.₅</span>
+                          <span>{z.pm25} µg/m³</span>
+                        </div>
+                        {(() => { const st = pmStatus(z.pm25); const idx = { 'Excellent': 0, 'Good': 1, 'Moderate': 2, 'Bad': 3, 'Really bad': 4 }[st.label] ?? 2; return (
+                          <input type="range" min={0} max={4} step={1} readOnly value={idx} style={{ width: '100%', accentColor: st.color as any }} />
+                        ); })()}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
-      </div>
 
-      {/* bottom-center panel is intentionally moved to page root (rendered after the aside) */}
-        <button onClick={() => setAlertsEnabled((v) => !v)} style={{ padding: "6px 10px" }}>{alertsEnabled ? "Enabled" : "Disabled"}</button>
-        <button onClick={() => setSimulateIssue((s) => !s)} style={{ padding: "6px 10px" }}>{simulateIssue ? "Stop simulate" : "Simulate overload"}</button>
-        <div style={{ marginLeft: "auto", fontSize: 12, color: activeAlerts && Object.keys(activeAlerts).length ? "#b91c1c" : "#6b7280" }}>
-          {Object.keys(activeAlerts).length ? `${Object.keys(activeAlerts).length} alert(s)` : "No active alerts"}
-        </div>
-      </div>
-
-      <div style={{ marginTop: 12 }}>
-        <label style={{ fontSize: 13 }}>Global HVAC scale</label>
-        <input
-          type="range"
-          min={0}
-          max={2}
-          step={0.05}
-          value={powerScale}
-          onChange={(e) => setPowerScale(Number(e.target.value))}
-          style={{ width: "100%", marginTop: 8 }}
-        />
-        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginTop: 6 }}>
-          <span>0x</span>
-          <span>{powerScale.toFixed(2)}x</span>
-          <span>2x</span>
-        </div>
-      </div>
-
-      <div style={{ marginTop: 12, display: "flex", gap: 8, alignItems: "center" }}>
-        <button onClick={() => setRunning((r) => !r)} style={{ padding: "8px 12px" }}>{running ? "Pause" : "Resume"}</button>
-        <button
-          onClick={() => {
-            // reset to defaults
-            setSystems(initial);
-            setPowerScale(1);
-            setCityOpacity(1);
-            setCityGrey(false);
-              setCityWhite(true);
-              setCutRadius(480);
-            // reset pan lock to default (locked)
-            setPanLocked(true);
-            window.dispatchEvent(new CustomEvent('ems-set-pan-locked', { detail: { locked: true } }));
-          }}
-          style={{ padding: "8px 12px" }}
-        >
-          Reset
-        </button>
-        
-        <div style={{ marginLeft: "auto", fontSize: 12, color: "#6b7280" }}>Simulated data</div>
-      </div>
-
-      {/* <div style={{ marginTop: 12 }}>
-        <label style={{ fontSize: 13 }}>City opacity</label>
-        <input
-          type="range"
-          min={0}
-          max={1}
-          step={0.02}
-          value={cityOpacity}
-          onChange={(e) => setCityOpacity(Number(e.target.value))}
-          style={{ width: "100%", marginTop: 8 }}
-        />
-        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginTop: 6 }}>
-          <span>0</span>
-          <span>{cityOpacity.toFixed(2)}</span>
-          <span>1</span>
-        </div>
-      </div> */}
-
- 
-
-      
       </aside>
 
       {/* bottom-center fixed panel (moved out of the left aside so it's at page level) */}
       <div style={{ position: 'fixed', left: '50%', transform: 'translateX(-50%)', bottom: 18, zIndex: 45, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
-        <div
-          style={{
-            background: 'rgba(0,0,0,0.7)',
-            backdropFilter: 'blur(8px)',
-            WebkitBackdropFilter: ('blur(8px)' as any),
-            border: '1px solid rgba(255,255,255,0.06)',
-            boxShadow: '0 12px 40px rgba(0,0,0,0.6)',
-            borderRadius: 12,
-            padding: 12,
-            display: 'flex',
-            gap: 12,
-            alignItems: 'center',
-            minWidth: 420,
-            color: '#fff',
-            fontFamily: "Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial",
-          }}
-        >
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ fontSize: 13, fontWeight: 600, color: '#fff' }}>City style</div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button
-                onClick={() => setCityWhite((v) => !v)}
-                style={{ padding: '6px 10px', background: 'transparent', border: '1px solid rgba(255,255,255,0.06)', color: '#fff', borderRadius: 8 }}
-              >
-                {cityWhite ? 'Colored' : 'White'}
-              </button>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ fontSize: 13, fontWeight: 600, color: '#fff' }}>Pan</div>
-            <div>
-              <button
-                onClick={() => {
-                  setPanLocked((p) => {
-                    const next = !p;
-                    window.dispatchEvent(new CustomEvent('ems-set-pan-locked', { detail: { locked: next } }));
-                    return next;
-                  });
-                }}
-                style={{ padding: '6px 10px', background: 'transparent', border: '1px solid rgba(255,255,255,0.06)', color: '#fff', borderRadius: 8 }}
-              >
-                {panLocked ? 'Locked' : 'Unlocked'}
-              </button>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1 }}>
-            <div style={{ fontSize: 13, fontWeight: 600, color: '#fff' }}>Reveal cutout radius</div>
-            <input
-              type="range"
-              min={40}
-              max={480}
-              step={1}
-              value={cutRadius}
-              onChange={(e) => setCutRadius(Number(e.target.value))}
-              style={{ width: '100%', accentColor: '#fff' as any }}
-            />
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#d1d5db' }}>
-              <span>40 px</span>
-              <span>{cutRadius.toFixed(0)} px</span>
-              <span>480 px</span>
-            </div>
-          </div>
-        </div>
+       
 
         <div style={{ display: 'flex', gap: 8 }}>
           {[1, 2, 3, 4, 5].map((n) => (
@@ -615,25 +1245,127 @@ export default function OverlayPanel(): React.ReactElement {
         </div>
       </div>
 
-      {/* Right-side quick access: single large Assets button */}
+      {/* Right-side Alerts panel (dark/blur) */}
+      <aside
+        style={{
+          position: 'fixed',
+          right: 18,
+          top: 64,
+          width: 300,
+          maxWidth: '38vw',
+          background: 'rgba(0,0,0,0.7)',
+          backdropFilter: 'blur(8px)',
+          WebkitBackdropFilter: ('blur(8px)' as any),
+          border: '1px solid rgba(255,255,255,0.06)',
+          boxShadow: '0 12px 40px rgba(0,0,0,0.6)',
+          borderRadius: 12,
+          padding: 16,
+          zIndex: 42,
+          color: '#fff',
+          fontFamily: "Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial",
+        }}
+      >
+        <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>Alerts</div>
+        <div style={{ display: 'grid', gap: 8, fontSize: 13 }}>
+          {uiAlerts.map((a, idx) => (
+            <div key={idx} onClick={() => onAlertClick(a)} style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }} title="Show affected floor">
+              <Dot color="#ef4444" />
+              <span>{a}</span>
+            </div>
+          ))}
+        </div>
+      </aside>
+
+      {/* Right-side City style panel (stacked above simulations) */}
+      <aside
+        style={{
+          position: 'fixed',
+          right: 18,
+          bottom: 290,
+          width: 300,
+          maxWidth: '38vw',
+          background: 'rgba(0,0,0,0.7)',
+          backdropFilter: 'blur(8px)',
+          WebkitBackdropFilter: ('blur(8px)' as any),
+          border: '1px solid rgba(255,255,255,0.06)',
+          boxShadow: '0 12px 40px rgba(0,0,0,0.6)',
+          borderRadius: 12,
+          padding: 16,
+          zIndex: 41,
+          color: '#fff',
+          fontFamily: "Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial",
+        }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ fontSize: 13, fontWeight: 600 }}>City style</div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              onClick={() => setCityWhite((v) => !v)}
+              style={{ padding: '8px 12px', background: 'transparent', border: '1px solid rgba(255,255,255,0.12)', color: '#fff', borderRadius: 8 }}
+            >
+              {cityWhite ? 'Colored' : 'White'}
+            </button>
+          </div>
+        </div>
+
+        
+      </aside>
+
+      {/* Right-side quick access: simulations + Assets (match panel styling) */}
       <aside
         style={{
           position: "fixed",
           right: 18,
-          top: 64,
-          width: 220,
-          maxWidth: "28vw",
-          background: "rgba(255,255,255,0.96)",
-          boxShadow: "0 10px 30px rgba(2,6,23,0.12)",
+          bottom: 64,
+          width: 300,
+          maxWidth: "38vw",
+          background: 'rgba(0,0,0,0.7)',
+          backdropFilter: 'blur(8px)',
+          WebkitBackdropFilter: ('blur(8px)' as any),
+          border: '1px solid rgba(255,255,255,0.06)',
+          boxShadow: '0 12px 40px rgba(0,0,0,0.6)',
           borderRadius: 12,
           padding: 16,
           zIndex: 40,
           fontFamily: "Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial",
           display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center'
+          flexDirection: 'column',
+          gap: 10,
+          color: '#fff'
         }}
       >
+        <button
+          onClick={simulateBadAir}
+          style={{
+            width: '100%',
+            padding: '10px 12px',
+            fontSize: 14,
+            borderRadius: 8,
+            background: '#f59e0b',
+            color: '#111827',
+            border: 'none',
+            cursor: 'pointer',
+            marginBottom: 10
+          }}
+        >
+          Simulate bad air
+        </button>
+        <button
+          onClick={simulateRandomDpmOverload}
+          style={{
+            width: '100%',
+            padding: '10px 12px',
+            fontSize: 14,
+            borderRadius: 8,
+            background: '#ef4444',
+            color: '#fff',
+            border: 'none',
+            cursor: 'pointer',
+            marginBottom: 10
+          }}
+        >
+          Simulate power overload
+        </button>
         <button
           onClick={() => window.dispatchEvent(new CustomEvent('ems-toggle-assets'))}
           style={{

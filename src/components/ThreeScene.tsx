@@ -12,8 +12,8 @@ const INITIAL_FRAME_DISTANCE_FACTOR = 2;
 export default function ThreeScene(): React.ReactElement {
   const containerRef = useRef<HTMLDivElement | null>(null);
   // UI state for sensor overlays
-  const [showAQS, setShowAQS] = useState(false);
-  const [showDPM, setShowDPM] = useState(false);
+  const [showAQS, setShowAQS] = useState(true);
+  const [showDPM, setShowDPM] = useState(true);
   // UI data: sensors grouped per floor for listing
   const [floorSensors, setFloorSensors] = useState<Array<{ floor: number; items: string[] }>>([]);
 
@@ -31,6 +31,20 @@ export default function ThreeScene(): React.ReactElement {
     // @ts-ignore - present in three r160+
     renderer.outputColorSpace = (THREE as any).SRGBColorSpace ?? (THREE as any).LinearSRGBColorSpace ?? renderer.outputColorSpace;
     container.appendChild(renderer.domElement);
+    // Tooltip DOM for sensor hover labels
+    const tip = document.createElement('div');
+    tip.style.position = 'fixed';
+    tip.style.zIndex = '60';
+    tip.style.pointerEvents = 'none';
+    tip.style.padding = '6px 8px';
+    tip.style.borderRadius = '8px';
+    tip.style.background = 'rgba(0,0,0,0.75)';
+    tip.style.border = '1px solid rgba(255,255,255,0.1)';
+    tip.style.color = '#fff';
+    tip.style.fontSize = '12px';
+    tip.style.fontFamily = "Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial";
+    tip.style.display = 'none';
+    container.appendChild(tip);
 
   // Clock for time-based animations (e.g., UV scrolling)
   const clock = new THREE.Clock();
@@ -287,7 +301,9 @@ export default function ThreeScene(): React.ReactElement {
         ) => {
           // Traverse all instances inside floorsGroup
           floorsGroup.traverse((node) => {
-            if (!node.name || !node.name.startsWith(namePrefix)) return;
+            if (!node.name) return;
+            const nm = node.name;
+            if (!(nm.startsWith(namePrefix) || nm.includes(namePrefix))) return;
             node.traverse((obj) => {
               const anyObj = obj as any;
               const isRenderable = anyObj.isMesh || anyObj.isLine || anyObj.isLineSegments || anyObj.isPoints;
@@ -487,18 +503,52 @@ export default function ThreeScene(): React.ReactElement {
                 transparent: true,
                 side: THREE.DoubleSide,
               });
-              // Assign to all meshes under EnergyMeterLine*
+              // Reusable material for line objects if EnergyMeterLine nodes are line segments
+              const energyLineMat = new THREE.LineBasicMaterial({ color: 0x2962ff, transparent: true });
+              // Assign to all primitives under nodes whose name contains "EnergyMeterLine" (case-insensitive)
               const assignMat = (root: THREE.Object3D) => {
                 root.traverse((node) => {
-                  if (!node.name || !node.name.startsWith('EnergyMeterLine')) return;
+                  if (!node.name) return;
+                  const nm = node.name.toLowerCase();
+                  if (!nm.includes('energymeterline')) return;
                   node.traverse((obj) => {
                     const anyObj = obj as any;
-                    if (!anyObj.isMesh) return;
-                    anyObj.material = energyMat!;
+                    if (anyObj.isMesh) {
+                      anyObj.material = energyMat!;
+                    } else if (anyObj.isLine || anyObj.isLineSegments) {
+                      anyObj.material = energyLineMat;
+                    }
+                    anyObj.visible = true;
+                    anyObj.renderOrder = 998;
                   });
                 });
               };
               assignMat(floorsGroup);
+              // Delay-apply overlays a few times to ensure cloned/async nodes are ready
+              const applyOverlays = () => {
+                try {
+                  setSensorsAlwaysOnTop('DigitalPowerMeter', true, 0x2962ff);
+                  setSensorsAlwaysOnTop('EnergyMeterLine', true, 0x2962ff);
+                } catch {}
+              };
+              const timers: number[] = [] as any;
+              const schedule = (ms: number) => {
+                // @ts-ignore Node/DOM timer typing
+                const id = setTimeout(applyOverlays, ms);
+                // @ts-ignore
+                timers.push(id);
+              };
+              schedule(0);
+              schedule(200);
+              schedule(800);
+              schedule(1600);
+              cleanupCallbacks.push(() => timers.forEach((t) => clearTimeout(t as any)));
+              // Debug count
+              let count = 0;
+              floorsGroup.traverse((n) => {
+                if (n.name && n.name.toLowerCase().includes('energymeterline')) count++;
+              });
+              console.log(`[ems] EnergyMeterLine nodes found: ${count}`);
             }
           );
           // ensure disposal on cleanup
@@ -532,6 +582,256 @@ export default function ThreeScene(): React.ReactElement {
         window.addEventListener('ems-toggle-dpm', onToggleDPM as EventListener);
         cleanupCallbacks.push(() => window.removeEventListener('ems-toggle-aqs', onToggleAQS as EventListener));
         cleanupCallbacks.push(() => window.removeEventListener('ems-toggle-dpm', onToggleDPM as EventListener));
+
+        // Collect AQS/DPM/Line nodes for highlighting and hover
+        const dpmNodes: THREE.Object3D[] = [];
+        const lineNodes: THREE.Object3D[] = [];
+        const aqsNodes: THREE.Object3D[] = [];
+        floorsGroup.traverse((n) => {
+          const nm = (n.name || '').toLowerCase();
+          if (nm.includes('digitalpowermeter')) dpmNodes.push(n);
+          if (nm.includes('energymeterline')) lineNodes.push(n);
+          if (nm.includes('airqualitysensor')) aqsNodes.push(n);
+        });
+
+        // Hover detection for sensors/meters with floating label
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2();
+        const roomByFloor = ['Lobby', 'Lab', 'Meeting A', 'OpenOffice', 'Executive Office'];
+        function getFloorIndex(node: THREE.Object3D | null): number {
+          let cur: THREE.Object3D | null = node;
+          while (cur && cur.parent) {
+            if (cur.parent === floorsGroup) {
+              return Math.max(0, floorsGroup.children.indexOf(cur));
+            }
+            cur = cur.parent;
+          }
+          return -1;
+        }
+        function getSensorRoot(obj: THREE.Object3D): { root: THREE.Object3D | null; kind: 'AQS'|'DPM'|null } {
+          let cur: THREE.Object3D | null = obj;
+          while (cur) {
+            if (aqsNodes.includes(cur)) return { root: cur, kind: 'AQS' };
+            if (dpmNodes.includes(cur)) return { root: cur, kind: 'DPM' };
+            cur = cur.parent as THREE.Object3D | null;
+          }
+          return { root: null, kind: null };
+        }
+        function onPointerMove(e: MouseEvent) {
+          const rect = container.getBoundingClientRect();
+          mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+          raycaster.setFromCamera(mouse, camera);
+          const targets = ([] as THREE.Object3D[]).concat(aqsNodes, dpmNodes);
+          const hits = raycaster.intersectObjects(targets, true);
+          if (hits.length === 0) {
+            tip.style.display = 'none';
+            return;
+          }
+          // Find the first hit whose ancestor matches our root lists
+          let picked: THREE.Intersection | null = null;
+          for (const h of hits) {
+            const sr = getSensorRoot(h.object);
+            if (sr.root) { picked = h; break; }
+          }
+          if (!picked) {
+            tip.style.display = 'none';
+            return;
+          }
+          const sr = getSensorRoot(picked.object);
+          const floorIdx = getFloorIndex(sr.root);
+          const floorName = floorIdx >= 0 && floorIdx < roomByFloor.length ? roomByFloor[floorIdx] : `F${floorIdx+1}`;
+          let typeLabel = 'Sensor';
+          if (sr.kind === 'AQS') typeLabel = 'AirQualitySensor';
+          if (sr.kind === 'DPM') {
+            const nm = (sr.root?.name || '').toLowerCase();
+            if (nm.includes('digitalpowermetera')) typeLabel = 'DigitalPowerMeterA';
+            else if (nm.includes('digitalpowermeterb')) typeLabel = 'DigitalPowerMeterB';
+            else typeLabel = 'DigitalPowerMeter';
+          }
+          tip.textContent = `${typeLabel} in ${floorName}`;
+          tip.style.left = `${e.clientX + 12}px`;
+          tip.style.top = `${e.clientY + 12}px`;
+          tip.style.display = 'block';
+        }
+        function onPointerLeave() { tip.style.display = 'none'; }
+        renderer.domElement.addEventListener('mousemove', onPointerMove);
+        renderer.domElement.addEventListener('mouseleave', onPointerLeave);
+        cleanupCallbacks.push(() => {
+          renderer.domElement.removeEventListener('mousemove', onPointerMove);
+          renderer.domElement.removeEventListener('mouseleave', onPointerLeave);
+          try { if (tip && tip.parentNode) tip.parentNode.removeChild(tip); } catch {}
+        });
+
+        const highlighted = new Set<number>();
+        function highlightNode(root: THREE.Object3D, color: number) {
+          root.traverse((obj) => {
+            const anyObj = obj as any;
+            const matsRaw = anyObj.material as THREE.Material | THREE.Material[] | undefined;
+            const mats = Array.isArray(matsRaw) ? matsRaw : matsRaw ? [matsRaw] : [];
+            if (!anyObj || mats.length === 0) return;
+            if (!anyObj.userData) anyObj.userData = {};
+            // Clone materials for this object to avoid changing shared materials on other objects
+            if (!anyObj.userData._origMaterials) {
+              anyObj.userData._origMaterials = mats;
+              const cloned = mats.map((m: any) => m?.clone ? m.clone() : m);
+              anyObj.userData._highlightMaterials = cloned;
+              anyObj.material = Array.isArray(matsRaw) ? cloned : cloned[0];
+            }
+            const useMats = anyObj.userData._highlightMaterials as any[];
+            useMats.forEach((anyM: any) => {
+              if (anyM && anyM.color && anyM.color.isColor) anyM.color.set(color);
+              if (anyM && anyM.emissive && anyM.emissive.isColor) anyM.emissive.set(color);
+              // Keep sensors/lines visible through geometry during highlight
+              if (typeof anyM.depthTest === 'boolean') anyM.depthTest = false;
+              if (typeof anyM.depthWrite === 'boolean') anyM.depthWrite = false;
+              if (typeof anyM.transparent === 'boolean') anyM.transparent = true;
+              if (typeof anyM.opacity === 'number') anyM.opacity = Math.min(1, anyM.opacity ?? 1);
+              if (anyM) anyM.needsUpdate = true;
+            });
+            anyObj.visible = true;
+            anyObj.renderOrder = 999;
+          });
+        }
+
+        function restoreNode(root: THREE.Object3D) {
+          root.traverse((obj) => {
+            const anyObj = obj as any;
+            const matsRaw = anyObj.material as THREE.Material | THREE.Material[] | undefined;
+            const mats = Array.isArray(matsRaw) ? matsRaw : matsRaw ? [matsRaw] : [];
+            if (anyObj && anyObj.userData && anyObj.userData._origMaterials) {
+              // dispose highlight clones
+              const clones = anyObj.userData._highlightMaterials as any[] | undefined;
+              if (clones) clones.forEach((c) => { try { c.dispose && c.dispose(); } catch {} });
+              anyObj.material = Array.isArray(anyObj.userData._origMaterials)
+                ? anyObj.userData._origMaterials
+                : anyObj.userData._origMaterials[0];
+              delete anyObj.userData._origMaterials;
+              delete anyObj.userData._highlightMaterials;
+            }
+            // Do not clobber renderOrder here; keep whatever the overlay helper set (e.g., 999 for always-on-top)
+          });
+        }
+
+        // Highlight a specific DPM (and the matching EnergyMeterLine A/B) by id or by (floor,meter)
+        function onHighlightDpm(e: Event) {
+          const detail = (e as CustomEvent).detail as { id?: number; color?: number; floor?: number; meter?: 'A'|'B' } | undefined;
+          const color = detail?.color ?? 0xff0000;
+          let node: THREE.Object3D | undefined;
+          let line: THREE.Object3D | undefined;
+          if (detail?.floor && detail?.meter) {
+            const floorIdx = Math.max(0, (detail.floor - 1));
+            const floorNode = floorsGroup.children[floorIdx];
+            if (floorNode) {
+              // pick meter by exact name under this floor
+              node = (floorNode as THREE.Object3D).getObjectByName(`DigitalPowerMeter${detail.meter}`) ?? undefined;
+              // pick the matching energy line A/B under this floor
+              line = (floorNode as THREE.Object3D).getObjectByName(`EnergyMeterLine${detail.meter}`) ?? undefined;
+              if (!line) {
+                // fallback: case-insensitive search
+                const target = `energymeterline${String(detail.meter).toLowerCase()}`;
+                floorNode.traverse((obj) => {
+                  if (line) return;
+                  if ((obj.name || '').toLowerCase() === target) line = obj;
+                });
+              }
+            }
+          }
+          if (!node) {
+            // fallback to id mapping
+            const id = detail?.id ?? 1;
+            if (dpmNodes.length === 0) return;
+            const idx = Math.max(0, (id - 1) % dpmNodes.length);
+            node = dpmNodes[idx];
+            // try to infer A/B and floor from the DPM node
+            const nm = (node?.name || '').toLowerCase();
+            const letter: 'A'|'B' | null = nm.includes('digitalpowermetera') ? 'A' : nm.includes('digitalpowermeterb') ? 'B' : null;
+            // climb to floor child to search for matching line
+            let cur: THREE.Object3D | null = node ?? null;
+            while (cur && cur.parent && cur.parent !== floorsGroup) cur = cur.parent as THREE.Object3D;
+            if (cur && cur.parent === floorsGroup) {
+              if (letter) {
+                line = cur.getObjectByName(`EnergyMeterLine${letter}`) ?? undefined;
+                if (!line) {
+                  const target = `energymeterline${letter.toLowerCase()}`;
+                  cur.traverse((obj) => {
+                    if (line) return;
+                    if ((obj.name || '').toLowerCase() === target) line = obj;
+                  });
+                }
+              }
+            }
+            if (!line) {
+              // final fallback: keep previous heuristic
+              line = lineNodes[idx % Math.max(1, lineNodes.length)];
+            }
+          }
+          if (node) try { highlightNode(node, color); } catch {}
+          if (line) try { highlightNode(line, color); } catch {}
+        }
+        window.addEventListener('ems-highlight-dpm', onHighlightDpm as EventListener);
+        cleanupCallbacks.push(() => window.removeEventListener('ems-highlight-dpm', onHighlightDpm as EventListener));
+
+        function onClearHighlightDpm(e: Event) {
+          const detail = (e as CustomEvent).detail as { id?: number } | undefined;
+          const id = detail?.id ?? 1;
+          if (!highlighted.has(id)) return;
+          const idx = Math.max(0, (id - 1) % Math.max(1, dpmNodes.length));
+          const node = dpmNodes[idx];
+          try { restoreNode(node); } catch {}
+          const line = lineNodes[idx % Math.max(1, lineNodes.length)];
+          if (line) try { restoreNode(line); } catch {}
+          highlighted.delete(id);
+        }
+        window.addEventListener('ems-clear-highlight-dpm', onClearHighlightDpm as EventListener);
+        cleanupCallbacks.push(() => window.removeEventListener('ems-clear-highlight-dpm', onClearHighlightDpm as EventListener));
+
+        // Return specific DPM to default materials (id-based), regardless of tracked state
+        function onReturnDefaultDpm(e: Event) {
+          const detail = (e as CustomEvent).detail as { id?: number; floor?: number; meter?: 'A'|'B' } | undefined;
+          let node: THREE.Object3D | undefined;
+          let line: THREE.Object3D | undefined;
+          if (detail?.floor && detail?.meter) {
+            const floorIdx = Math.max(0, (detail.floor - 1));
+            const floorNode = floorsGroup.children[floorIdx];
+            if (floorNode) {
+              node = (floorNode as THREE.Object3D).getObjectByName(`DigitalPowerMeter${detail.meter}`) ?? undefined;
+              line = (floorNode as THREE.Object3D).getObjectByName(`EnergyMeterLine${detail.meter}`) ?? undefined;
+              if (!line) {
+                const target = `energymeterline${String(detail.meter).toLowerCase()}`;
+                floorNode.traverse((obj) => {
+                  if (line) return;
+                  if ((obj.name || '').toLowerCase() === target) line = obj;
+                });
+              }
+            }
+          }
+          if (!node) {
+            const id = detail?.id ?? 1;
+            const idx = Math.max(0, (id - 1) % Math.max(1, dpmNodes.length));
+            node = dpmNodes[idx];
+            // Infer matching line from A/B and floor context
+            const nm = (node?.name || '').toLowerCase();
+            const letter: 'A'|'B' | null = nm.includes('digitalpowermetera') ? 'A' : nm.includes('digitalpowermeterb') ? 'B' : null;
+            let cur: THREE.Object3D | null = node ?? null;
+            while (cur && cur.parent && cur.parent !== floorsGroup) cur = cur.parent as THREE.Object3D;
+            if (cur && cur.parent === floorsGroup && letter) {
+              line = cur.getObjectByName(`EnergyMeterLine${letter}`) ?? undefined;
+              if (!line) {
+                const target = `energymeterline${letter.toLowerCase()}`;
+                cur.traverse((obj) => {
+                  if (line) return;
+                  if ((obj.name || '').toLowerCase() === target) line = obj;
+                });
+              }
+            }
+            if (!line) line = lineNodes[idx % Math.max(1, lineNodes.length)];
+          }
+          if (node) try { restoreNode(node); } catch {}
+          if (line) try { restoreNode(line); } catch {}
+        }
+        window.addEventListener('ems-return-default-dpm', onReturnDefaultDpm as EventListener);
+        cleanupCallbacks.push(() => window.removeEventListener('ems-return-default-dpm', onReturnDefaultDpm as EventListener));
 
         // Listen for city opacity change events
         function onCityOpacity(e: Event) {
@@ -776,9 +1076,32 @@ export default function ThreeScene(): React.ReactElement {
         } else {
           const ul = document.createElement('ul');
           ul.style.margin = '6px 0 0 16px';
+          ul.style.padding = '0';
+          ul.style.listStyle = 'none';
           f.items.forEach((it) => {
             const li = document.createElement('li');
-            li.textContent = it;
+            li.style.display = 'flex';
+            li.style.alignItems = 'center';
+            li.style.justifyContent = 'space-between';
+            li.style.gap = '12px';
+            li.style.margin = '4px 0';
+
+            const name = document.createElement('span');
+            name.textContent = it;
+            name.style.color = '#e5e7eb';
+
+            const status = document.createElement('span');
+            status.textContent = 'Active';
+            status.style.color = '#10b981';
+            status.style.background = 'rgba(16,185,129,0.15)';
+            status.style.border = '1px solid rgba(16,185,129,0.3)';
+            status.style.borderRadius = '999px';
+            status.style.padding = '2px 8px';
+            status.style.fontSize = '11px';
+            status.style.lineHeight = '16px';
+
+            li.appendChild(name);
+            li.appendChild(status);
             ul.appendChild(li);
           });
           content.appendChild(ul);
@@ -826,43 +1149,7 @@ export default function ThreeScene(): React.ReactElement {
   return (
     <>
   <div ref={containerRef} style={{ position: "fixed", inset: 0, width: "100%", height: "100%", zIndex: 0 }} />
-      {/* Left-side sensor list removed (Assets modal used instead) */}
-      {/* Bottom-right overlay controls */}
-      <div
-        style={{
-          position: 'fixed',
-          right: 12,
-          bottom: 12,
-          zIndex: 10,
-          background: 'rgba(0,0,0,0.7)',
-          backdropFilter: 'blur(8px)',
-          WebkitBackdropFilter: 'blur(8px)',
-          border: '1px solid rgba(255,255,255,0.06)',
-          borderRadius: 8,
-          padding: '10px 12px',
-          boxShadow: '0 6px 30px rgba(2,6,23,0.5)',
-          fontFamily: 'system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif',
-          fontSize: 13,
-          color: '#ffffff',
-          userSelect: 'none',
-        }}
-      >
-        <div style={{ fontWeight: 600, marginBottom: 6, color: '#fff' }}>Sensor visibility</div>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4, cursor: 'pointer', color: '#fff' }}>
-          <input style={{ accentColor: '#fff' }} type="checkbox" checked={showAQS} onChange={(e) => setShowAQS(e.target.checked)} />
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ width: 10, height: 10, background: '#00c853', borderRadius: 2, display: 'inline-block' }} />
-            AirQualitySensor
-          </span>
-        </label>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', color: '#fff' }}>
-          <input style={{ accentColor: '#fff' }} type="checkbox" checked={showDPM} onChange={(e) => setShowDPM(e.target.checked)} />
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ width: 10, height: 10, background: '#2962ff', borderRadius: 2, display: 'inline-block' }} />
-            DigitalPowerMeter & EnergyMeterLine
-          </span>
-        </label>
-      </div>
+      {/* Sensor visibility UI hidden; control via events (ems-toggle-aqs / ems-toggle-dpm) */}
     </>
   );
 }
