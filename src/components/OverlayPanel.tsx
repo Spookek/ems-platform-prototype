@@ -318,40 +318,44 @@ export default function OverlayPanel(): React.ReactElement {
       <aside
         style={{
           position: "fixed",
-          right: 18,
+          left: 18,
           top: 64,
         width: 340,
         maxWidth: "36vw",
-        background: "rgba(255,255,255,0.96)",
-        boxShadow: "0 10px 30px rgba(2,6,23,0.12)",
+        background: "rgba(0,0,0,0.7)",
+        backdropFilter: 'blur(8px)',
+        WebkitBackdropFilter: ('blur(8px)' as any),
+        border: '1px solid rgba(255,255,255,0.06)',
+        boxShadow: "0 12px 40px rgba(0,0,0,0.6)",
         borderRadius: 12,
         padding: 16,
         zIndex: 40,
+        color: '#fff',
         fontFamily: "Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial",
       }}
     >
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-        <h3 style={{ margin: 0, fontSize: 16 }}>Energy Management</h3>
-        <div style={{ fontSize: 12, color: "#374151" }}>Total {totalKW.toFixed(2)} kW</div>
+        <h3 style={{ margin: 0, fontSize: 16, color: '#fff' }}>Energy Management</h3>
+        <div style={{ fontSize: 12, color: "#e5e7eb" }}>Total {totalKW.toFixed(2)} kW</div>
       </div>
 
       <div style={{ marginTop: 12, display: "grid", gap: 10 }}>
         {systems.map((s) => (
           <div key={s.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
             <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>{s.label}</div>
-              <div style={{ fontSize: 12, color: "#6b7280" }}>{s.enabled ? `${s.value.toFixed(2)} kW` : "Disabled"}</div>
+              <div style={{ fontSize: 13, fontWeight: 600, color: '#fff' }}>{s.label}</div>
+              <div style={{ fontSize: 12, color: "#d1d5db" }}>{s.enabled ? `${s.value.toFixed(2)} kW` : "Disabled"}</div>
             </div>
             <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6 }}>
-              <button onClick={() => toggleSystem(s.id)} style={{ padding: "6px 10px" }}>{s.enabled ? "On" : "Off"}</button>
-              <div style={{ fontSize: 11, color: "#9ca3af" }}>{s.enabled ? "Active" : "—"}</div>
+              <button onClick={() => toggleSystem(s.id)} style={{ padding: "6px 10px", background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.06)', color: '#fff', borderRadius: 6 }}>{s.enabled ? "On" : "Off"}</button>
+              <div style={{ fontSize: 11, color: "#d1d5db" }}>{s.enabled ? "Active" : "—"}</div>
             </div>
           </div>
         ))}
       </div>
 
       <div style={{ marginTop: 12, display: "flex", alignItems: "center", gap: 8 }}>
-        <label style={{ fontSize: 13, marginRight: 8 }}>Alerts</label>
+        <label style={{ fontSize: 13, marginRight: 8, color: '#fff' }}>Alerts</label>
       {/* Bottom center control panel for city style, pan lock and cutout radius */}
   <div style={{ position: 'relative', marginTop: 12, zIndex: 45, width: '100%', display: 'none' }}>
         <div style={{ background: 'rgba(255,255,255,0.96)', boxShadow: '0 8px 20px rgba(2,6,23,0.08)', borderRadius: 12, padding: 12, display: 'flex', gap: 12, alignItems: 'center', width: '100%' }}>
@@ -371,7 +375,14 @@ export default function OverlayPanel(): React.ReactElement {
                     setSelectedFloor(n);
                     window.dispatchEvent(new CustomEvent('ems-show-floor', { detail: { floor: n } }));
                   }}
-                  style={{ padding: '8px 10px', borderRadius: 8, background: selectedFloor === n ? '#111827' : '#fff', color: selectedFloor === n ? '#fff' : '#111827', boxShadow: '0 6px 14px rgba(2,6,23,0.08)' }}
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    background: selectedFloor === n ? '#fff' : 'rgba(0,0,0,0.7)',
+                    color: selectedFloor === n ? '#111827' : '#fff',
+                    border: selectedFloor === n ? '1px solid rgba(0,0,0,0.08)' : '1px solid rgba(255,255,255,0.06)',
+                    boxShadow: selectedFloor === n ? '0 6px 14px rgba(0,0,0,0.6)' : 'none',
+                  }}
                 >
                   {`F${n}`}
                 </button>
@@ -380,8 +391,16 @@ export default function OverlayPanel(): React.ReactElement {
                 onClick={() => {
                   setSelectedFloor('all');
                   window.dispatchEvent(new CustomEvent('ems-show-floor', { detail: { floor: 'all' } }));
+                <button onClick={() => window.dispatchEvent(new CustomEvent('ems-toggle-assets'))} style={{ padding: "6px 10px" }}>Assets</button>
                 }}
-                style={{ padding: '8px 10px', borderRadius: 8, background: selectedFloor === 'all' ? '#111827' : '#fff', color: selectedFloor === 'all' ? '#fff' : '#111827', boxShadow: '0 6px 14px rgba(2,6,23,0.08)' }}
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  background: selectedFloor === 'all' ? '#fff' : 'rgba(0,0,0,0.7)',
+                  color: selectedFloor === 'all' ? '#111827' : '#fff',
+                  border: selectedFloor === 'all' ? '1px solid rgba(0,0,0,0.08)' : '1px solid rgba(255,255,255,0.06)',
+                  boxShadow: selectedFloor === 'all' ? '0 6px 14px rgba(0,0,0,0.6)' : 'none',
+                }}
               >
                 All
               </button>
@@ -417,69 +436,7 @@ export default function OverlayPanel(): React.ReactElement {
         </div>
       </div>
 
-      {/* New bottom-center panel: controls above a centered row of floor buttons */}
-      <div style={{ position: 'fixed', left: '50%', transform: 'translateX(-50%)', bottom: 18, zIndex: 45, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
-        <div style={{ background: 'rgba(255,255,255,0.96)', boxShadow: '0 8px 20px rgba(2,6,23,0.08)', borderRadius: 12, padding: 12, display: 'flex', gap: 12, alignItems: 'center', minWidth: 420 }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ fontSize: 13, fontWeight: 600 }}>City style</div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button onClick={() => setCityWhite((v) => !v)} style={{ padding: '6px 10px' }}>{cityWhite ? 'Colored' : 'White'}</button>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ fontSize: 13, fontWeight: 600 }}>Pan</div>
-            <div>
-              <button
-                onClick={() => {
-                  setPanLocked((p) => {
-                    const next = !p;
-                    window.dispatchEvent(new CustomEvent('ems-set-pan-locked', { detail: { locked: next } }));
-                    return next;
-                  });
-                }}
-                style={{ padding: '6px 10px' }}
-              >
-                {panLocked ? 'Locked' : 'Unlocked'}
-              </button>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1 }}>
-            <div style={{ fontSize: 13, fontWeight: 600 }}>Reveal cutout radius</div>
-            <input type="range" min={40} max={480} step={1} value={cutRadius} onChange={(e) => setCutRadius(Number(e.target.value))} style={{ width: '100%' }} />
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-              <span>40 px</span>
-              <span>{cutRadius.toFixed(0)} px</span>
-              <span>480 px</span>
-            </div>
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', gap: 8 }}>
-          {[1,2,3,4,5].map((n) => (
-            <button
-              key={n}
-              onClick={() => {
-                setSelectedFloor(n);
-                window.dispatchEvent(new CustomEvent('ems-show-floor', { detail: { floor: n } }));
-              }}
-              style={{ padding: '8px 12px', borderRadius: 8, background: selectedFloor === n ? '#111827' : '#fff', color: selectedFloor === n ? '#fff' : '#111827', boxShadow: '0 6px 14px rgba(2,6,23,0.08)' }}
-            >
-              {`F${n}`}
-            </button>
-          ))}
-          <button
-            onClick={() => {
-              setSelectedFloor('all');
-              window.dispatchEvent(new CustomEvent('ems-show-floor', { detail: { floor: 'all' } }));
-            }}
-            style={{ padding: '8px 12px', borderRadius: 8, background: selectedFloor === 'all' ? '#111827' : '#fff', color: selectedFloor === 'all' ? '#fff' : '#111827', boxShadow: '0 6px 14px rgba(2,6,23,0.08)' }}
-          >
-            All
-          </button>
-        </div>
-      </div>
+      {/* bottom-center panel is intentionally moved to page root (rendered after the aside) */}
         <button onClick={() => setAlertsEnabled((v) => !v)} style={{ padding: "6px 10px" }}>{alertsEnabled ? "Enabled" : "Disabled"}</button>
         <button onClick={() => setSimulateIssue((s) => !s)} style={{ padding: "6px 10px" }}>{simulateIssue ? "Stop simulate" : "Simulate overload"}</button>
         <div style={{ marginLeft: "auto", fontSize: 12, color: activeAlerts && Object.keys(activeAlerts).length ? "#b91c1c" : "#6b7280" }}>
@@ -549,6 +506,149 @@ export default function OverlayPanel(): React.ReactElement {
  
 
       
+      </aside>
+
+      {/* bottom-center fixed panel (moved out of the left aside so it's at page level) */}
+      <div style={{ position: 'fixed', left: '50%', transform: 'translateX(-50%)', bottom: 18, zIndex: 45, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
+        <div
+          style={{
+            background: 'rgba(0,0,0,0.7)',
+            backdropFilter: 'blur(8px)',
+            WebkitBackdropFilter: ('blur(8px)' as any),
+            border: '1px solid rgba(255,255,255,0.06)',
+            boxShadow: '0 12px 40px rgba(0,0,0,0.6)',
+            borderRadius: 12,
+            padding: 12,
+            display: 'flex',
+            gap: 12,
+            alignItems: 'center',
+            minWidth: 420,
+            color: '#fff',
+            fontFamily: "Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial",
+          }}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ fontSize: 13, fontWeight: 600, color: '#fff' }}>City style</div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                onClick={() => setCityWhite((v) => !v)}
+                style={{ padding: '6px 10px', background: 'transparent', border: '1px solid rgba(255,255,255,0.06)', color: '#fff', borderRadius: 8 }}
+              >
+                {cityWhite ? 'Colored' : 'White'}
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ fontSize: 13, fontWeight: 600, color: '#fff' }}>Pan</div>
+            <div>
+              <button
+                onClick={() => {
+                  setPanLocked((p) => {
+                    const next = !p;
+                    window.dispatchEvent(new CustomEvent('ems-set-pan-locked', { detail: { locked: next } }));
+                    return next;
+                  });
+                }}
+                style={{ padding: '6px 10px', background: 'transparent', border: '1px solid rgba(255,255,255,0.06)', color: '#fff', borderRadius: 8 }}
+              >
+                {panLocked ? 'Locked' : 'Unlocked'}
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1 }}>
+            <div style={{ fontSize: 13, fontWeight: 600, color: '#fff' }}>Reveal cutout radius</div>
+            <input
+              type="range"
+              min={40}
+              max={480}
+              step={1}
+              value={cutRadius}
+              onChange={(e) => setCutRadius(Number(e.target.value))}
+              style={{ width: '100%', accentColor: '#fff' as any }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#d1d5db' }}>
+              <span>40 px</span>
+              <span>{cutRadius.toFixed(0)} px</span>
+              <span>480 px</span>
+            </div>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', gap: 8 }}>
+          {[1, 2, 3, 4, 5].map((n) => (
+            <button
+              key={n}
+              onClick={() => {
+                setSelectedFloor(n);
+                window.dispatchEvent(new CustomEvent('ems-show-floor', { detail: { floor: n } }));
+              }}
+              style={{
+                padding: '8px 12px',
+                borderRadius: 8,
+                background: selectedFloor === n ? '#fff' : 'rgba(0,0,0,0.7)',
+                color: selectedFloor === n ? '#111827' : '#fff',
+                border: selectedFloor === n ? '1px solid rgba(0,0,0,0.08)' : '1px solid rgba(255,255,255,0.06)',
+                boxShadow: selectedFloor === n ? '0 6px 14px rgba(0,0,0,0.6)' : 'none',
+              }}
+            >
+              {`F${n}`}
+            </button>
+          ))}
+          <button
+            onClick={() => {
+              setSelectedFloor('all');
+              window.dispatchEvent(new CustomEvent('ems-show-floor', { detail: { floor: 'all' } }));
+            }}
+            style={{
+              padding: '8px 12px',
+              borderRadius: 8,
+              background: selectedFloor === 'all' ? '#fff' : 'rgba(0,0,0,0.7)',
+              color: selectedFloor === 'all' ? '#111827' : '#fff',
+              border: selectedFloor === 'all' ? '1px solid rgba(0,0,0,0.08)' : '1px solid rgba(255,255,255,0.06)',
+              boxShadow: selectedFloor === 'all' ? '0 6px 14px rgba(0,0,0,0.6)' : 'none',
+            }}
+          >
+            All
+          </button>
+        </div>
+      </div>
+
+      {/* Right-side quick access: single large Assets button */}
+      <aside
+        style={{
+          position: "fixed",
+          right: 18,
+          top: 64,
+          width: 220,
+          maxWidth: "28vw",
+          background: "rgba(255,255,255,0.96)",
+          boxShadow: "0 10px 30px rgba(2,6,23,0.12)",
+          borderRadius: 12,
+          padding: 16,
+          zIndex: 40,
+          fontFamily: "Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial",
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center'
+        }}
+      >
+        <button
+          onClick={() => window.dispatchEvent(new CustomEvent('ems-toggle-assets'))}
+          style={{
+            width: '100%',
+            padding: '18px 20px',
+            fontSize: 16,
+            borderRadius: 10,
+            background: '#111827',
+            color: '#fff',
+            border: 'none',
+            cursor: 'pointer'
+          }}
+        >
+          Assets
+        </button>
       </aside>
     </>
   );

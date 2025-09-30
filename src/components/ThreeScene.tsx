@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader";
@@ -11,6 +11,11 @@ const INITIAL_FRAME_DISTANCE_FACTOR = 2;
 
 export default function ThreeScene(): React.ReactElement {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  // UI state for sensor overlays
+  const [showAQS, setShowAQS] = useState(false);
+  const [showDPM, setShowDPM] = useState(false);
+  // UI data: sensors grouped per floor for listing
+  const [floorSensors, setFloorSensors] = useState<Array<{ floor: number; items: string[] }>>([]);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -26,6 +31,9 @@ export default function ThreeScene(): React.ReactElement {
     // @ts-ignore - present in three r160+
     renderer.outputColorSpace = (THREE as any).SRGBColorSpace ?? (THREE as any).LinearSRGBColorSpace ?? renderer.outputColorSpace;
     container.appendChild(renderer.domElement);
+
+  // Clock for time-based animations (e.g., UV scrolling)
+  const clock = new THREE.Clock();
 
     const camera = new THREE.PerspectiveCamera(
       45,
@@ -66,6 +74,10 @@ export default function ThreeScene(): React.ReactElement {
     scene.add(siteGroup);
 
   const loader = new GLTFLoader();
+  const texLoader = new THREE.TextureLoader();
+  // Energy line resources
+  let energyTex: THREE.Texture | null = null;
+  let energyMat: THREE.MeshBasicMaterial | null = null;
 
   // Screen-space cutout state (single source of truth)
   let viewportWidth = container.clientWidth;
@@ -251,6 +263,80 @@ export default function ThreeScene(): React.ReactElement {
         // Ensure initial opacity is 1 (fully opaque) until adjusted via UI
         setObjectOpacity(city, 1);
 
+        // Debug: check for specific named nodes in the individual_floors model
+        const debugNames = [
+          "AirQualitySensorA",
+          "AirQualitySensorB",
+          "DigitalPowerMeterA",
+          "DigitalPowerMeterB",
+          "EnergyMeterLineA",
+          "EnergyMeterLineB",
+        ];
+        debugNames.forEach((n) => {
+          const obj = floors.getObjectByName(n);
+          console.log(`[ems][individual_floors] lookup ${n}:`, obj ? "FOUND" : "not found", obj);
+        });
+
+        // Helper: toggle sensors always-on-top (visible through walls/floors)
+        // Applies to all objects whose names start with the provided prefix across all stacked floors
+        const originalMaterialStatesSensors: WeakMap<THREE.Material, any> = new WeakMap();
+        const setSensorsAlwaysOnTop = (
+          namePrefix: 'AirQualitySensor' | 'DigitalPowerMeter' | 'EnergyMeterLine',
+          on: boolean,
+          colorHex?: number
+        ) => {
+          // Traverse all instances inside floorsGroup
+          floorsGroup.traverse((node) => {
+            if (!node.name || !node.name.startsWith(namePrefix)) return;
+            node.traverse((obj) => {
+              const anyObj = obj as any;
+              const isRenderable = anyObj.isMesh || anyObj.isLine || anyObj.isLineSegments || anyObj.isPoints;
+              if (!isRenderable) return;
+              const matsRaw = anyObj.material as THREE.Material | THREE.Material[] | undefined;
+              const mats = Array.isArray(matsRaw) ? matsRaw : matsRaw ? [matsRaw] : [];
+              mats.forEach((m) => {
+                const anyM = m as any;
+                if (on) {
+                  if (!originalMaterialStatesSensors.has(anyM)) {
+                    originalMaterialStatesSensors.set(anyM, {
+                      depthTest: anyM.depthTest,
+                      depthWrite: anyM.depthWrite,
+                      transparent: anyM.transparent,
+                      opacity: typeof anyM.opacity === 'number' ? anyM.opacity : null,
+                      color: anyM.color && anyM.color.isColor ? anyM.color.clone() : null,
+                      emissive: anyM.emissive && anyM.emissive.isColor ? anyM.emissive.clone() : null,
+                    });
+                  }
+                  anyM.depthTest = false; // draw on top
+                  anyM.depthWrite = false;
+                  anyM.transparent = true;
+                  if (typeof anyM.opacity === 'number') anyM.opacity = Math.min(1, anyM.opacity ?? 1);
+                  // optional highlight color
+                  if (colorHex != null) {
+                    if (anyM.color && anyM.color.isColor) anyM.color.set(colorHex);
+                    if (anyM.emissive && anyM.emissive.isColor) anyM.emissive.set(colorHex);
+                  }
+                  anyM.needsUpdate = true;
+                  // Ensure object draws very late
+                  anyObj.renderOrder = 999;
+                } else {
+                  const orig = originalMaterialStatesSensors.get(anyM);
+                  if (orig) {
+                    anyM.depthTest = orig.depthTest;
+                    anyM.depthWrite = orig.depthWrite;
+                    anyM.transparent = orig.transparent;
+                    if (orig.opacity !== null && typeof anyM.opacity === 'number') anyM.opacity = orig.opacity;
+                    if (orig.color && anyM.color && anyM.color.isColor) anyM.color.copy(orig.color);
+                    if (orig.emissive && anyM.emissive && anyM.emissive.isColor) anyM.emissive.copy(orig.emissive);
+                    anyM.needsUpdate = true;
+                  }
+                  anyObj.renderOrder = 0;
+                }
+              });
+            });
+          });
+        };
+
   // create a group with 5 stacked floor instances to make a 5-story building
   const floorsGroup = new THREE.Group();
   // compute height of a single floor (use bounding box)
@@ -320,6 +406,26 @@ export default function ThreeScene(): React.ReactElement {
   }
   window.addEventListener('ems-show-floor', onShowFloor as EventListener);
   cleanupCallbacks.push(() => window.removeEventListener('ems-show-floor', onShowFloor as EventListener));
+
+  // Build sensor listing per floor
+  try {
+    const knownNames: Array<{ key: string; label: string }> = [
+      { key: 'AirQualitySensorA', label: 'Air Quality Sensor A' },
+      { key: 'AirQualitySensorB', label: 'Air Quality Sensor B' },
+      { key: 'DigitalPowerMeterA', label: 'Digital Power Meter A' },
+      { key: 'DigitalPowerMeterB', label: 'Digital Power Meter B' },
+    ];
+    const grouped: Array<{ floor: number; items: string[] }> = [];
+    floorsGroup.children.forEach((child, idx) => {
+      const items: string[] = [];
+      knownNames.forEach(({ key, label }) => {
+        const found = (child as THREE.Object3D).getObjectByName(key);
+        if (found) items.push(label);
+      });
+      grouped.push({ floor: idx + 1, items });
+    });
+    setFloorSensors(grouped);
+  } catch {}
         // then pivot the orbit controls around the individual floors model
         try {
           const floorsBox = new THREE.Box3().setFromObject(floors);
@@ -360,6 +466,72 @@ export default function ThreeScene(): React.ReactElement {
           // eslint-disable-next-line no-console
           console.warn("Could not set pivot to individual_floors center:", e);
         }
+
+        // Load texture and assign a dedicated material to EnergyMeterLine meshes
+        try {
+          const tex = texLoader.load(
+            "/models/texture/energy_direction.jpg",
+            (loaded) => {
+              // Configure texture for smooth repeating and correct color space
+              loaded.wrapS = THREE.RepeatWrapping;
+              loaded.wrapT = THREE.RepeatWrapping;
+              loaded.repeat.set(2, 1); // repeat along U to emphasize flow; tweak as needed
+              // @ts-ignore - three r160+ uses SRGBColorSpace
+              loaded.colorSpace = (THREE as any).SRGBColorSpace ?? loaded.colorSpace;
+              loaded.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy?.() ?? 1);
+              energyTex = loaded;
+              // Create or reuse a simple unlit material so the texture is vivid regardless of lighting
+              energyMat = new THREE.MeshBasicMaterial({
+                map: loaded,
+                color: 0xffffff,
+                transparent: true,
+                side: THREE.DoubleSide,
+              });
+              // Assign to all meshes under EnergyMeterLine*
+              const assignMat = (root: THREE.Object3D) => {
+                root.traverse((node) => {
+                  if (!node.name || !node.name.startsWith('EnergyMeterLine')) return;
+                  node.traverse((obj) => {
+                    const anyObj = obj as any;
+                    if (!anyObj.isMesh) return;
+                    anyObj.material = energyMat!;
+                  });
+                });
+              };
+              assignMat(floorsGroup);
+            }
+          );
+          // ensure disposal on cleanup
+          cleanupCallbacks.push(() => {
+            try { tex.dispose(); } catch {}
+            try { energyMat?.dispose(); } catch {}
+          });
+        } catch {}
+
+        // React to UI toggles after floorsGroup exists
+        try {
+          // Initial apply in case toggles are already on
+          setSensorsAlwaysOnTop('AirQualitySensor', showAQS, 0x00c853);
+          // Merge: DigitalPowerMeter + EnergyMeterLine share blue color
+          setSensorsAlwaysOnTop('DigitalPowerMeter', showDPM, 0x2962ff);
+          setSensorsAlwaysOnTop('EnergyMeterLine', showDPM, 0x2962ff);
+        } catch {}
+
+        // Subscribe to changes from React state via DOM CustomEvents so we don't close over stale refs
+        const onToggleAQS = (e: Event) => {
+          const detail = (e as CustomEvent).detail as { on: boolean } | undefined;
+          setSensorsAlwaysOnTop('AirQualitySensor', !!detail?.on, 0x00c853);
+        };
+        const onToggleDPM = (e: Event) => {
+          const detail = (e as CustomEvent).detail as { on: boolean } | undefined;
+          // Apply to both categories with blue color
+          setSensorsAlwaysOnTop('DigitalPowerMeter', !!detail?.on, 0x2962ff);
+          setSensorsAlwaysOnTop('EnergyMeterLine', !!detail?.on, 0x2962ff);
+        };
+        window.addEventListener('ems-toggle-aqs', onToggleAQS as EventListener);
+        window.addEventListener('ems-toggle-dpm', onToggleDPM as EventListener);
+        cleanupCallbacks.push(() => window.removeEventListener('ems-toggle-aqs', onToggleAQS as EventListener));
+        cleanupCallbacks.push(() => window.removeEventListener('ems-toggle-dpm', onToggleDPM as EventListener));
 
         // Listen for city opacity change events
         function onCityOpacity(e: Event) {
@@ -461,6 +633,13 @@ export default function ThreeScene(): React.ReactElement {
     // Animate
     const animate = () => {
       controls.update();
+      const dt = clock.getDelta();
+      // Scroll EnergyMeterLine texture along U for directional flow
+      if (energyTex) {
+        const scrollSpeedU = 0.4; // UV units per second
+        energyTex.offset.x = (energyTex.offset.x + dt * scrollSpeedU) % 1;
+        energyTex.needsUpdate = true;
+      }
       // Update screen-space cutout uniforms if we have a target
       if (!Number.isNaN(targetCenterWorld.x)) {
         // compute NDC of target center and its view-space Z
@@ -501,7 +680,189 @@ export default function ThreeScene(): React.ReactElement {
     };
   }, []);
 
+  // Bridge React state -> three.js handlers via DOM CustomEvents
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(new CustomEvent('ems-toggle-aqs', { detail: { on: showAQS } }));
+  }, [showAQS]);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(new CustomEvent('ems-toggle-dpm', { detail: { on: showDPM } }));
+  }, [showDPM]);
+
+  // Assets popup: listen for toggle event and show a centered modal with floorSensors
+  useEffect(() => {
+    if (!containerRef.current) return;
+    const container = containerRef.current;
+    // create modal elements
+  const backdrop = document.createElement('div');
+  backdrop.style.position = 'fixed';
+  backdrop.style.inset = '0';
+  backdrop.style.background = 'rgba(0,0,0,0.7)';
+  backdrop.style.display = 'none';
+  backdrop.style.alignItems = 'center';
+  backdrop.style.justifyContent = 'center';
+  backdrop.style.zIndex = '100';
+  backdrop.style.backdropFilter = 'blur(8px)';
+  (backdrop.style as any).WebkitBackdropFilter = 'blur(8px)';
+
+  const modal = document.createElement('div');
+  modal.style.background = 'rgba(0,0,0,0.7)';
+  modal.style.backdropFilter = 'blur(8px)';
+  (modal.style as any).WebkitBackdropFilter = 'blur(8px)';
+  modal.style.borderRadius = '12px';
+  modal.style.padding = '18px';
+  modal.style.minWidth = '320px';
+  modal.style.maxWidth = '80vw';
+  modal.style.maxHeight = '80vh';
+  modal.style.overflow = 'auto';
+  modal.style.boxShadow = '0 20px 60px rgba(0,0,0,0.6)';
+  modal.style.color = '#ffffff';
+
+    const title = document.createElement('div');
+    title.textContent = 'Assets';
+  title.style.fontWeight = '700';
+  title.style.marginBottom = '12px';
+  title.style.color = '#fff';
+
+  const closeBtn = document.createElement('button');
+  closeBtn.textContent = 'Close';
+  closeBtn.style.marginLeft = '12px';
+  closeBtn.style.padding = '6px 10px';
+  closeBtn.style.background = 'transparent';
+  closeBtn.style.border = '1px solid rgba(255,255,255,0.12)';
+  closeBtn.style.color = '#fff';
+  closeBtn.style.borderRadius = '6px';
+  closeBtn.style.cursor = 'pointer';
+
+    const header = document.createElement('div');
+    header.style.display = 'flex';
+    header.style.justifyContent = 'space-between';
+    header.style.alignItems = 'center';
+    header.appendChild(title);
+    header.appendChild(closeBtn);
+
+  const content = document.createElement('div');
+  content.style.fontSize = '13px';
+  content.style.color = '#ffffff';
+
+  modal.appendChild(header);
+    modal.appendChild(content);
+    backdrop.appendChild(modal);
+    container.appendChild(backdrop);
+
+    function renderContent() {
+      // clear
+      content.innerHTML = '';
+      if (floorSensors.length === 0) {
+        const d = document.createElement('div');
+        d.textContent = 'Loading…';
+        d.style.color = '#6b7280';
+        content.appendChild(d);
+        return;
+      }
+      floorSensors.forEach((f) => {
+        const fTitle = document.createElement('div');
+        fTitle.textContent = `F${f.floor}`;
+        fTitle.style.fontWeight = '600';
+        fTitle.style.marginTop = '8px';
+        content.appendChild(fTitle);
+        if (f.items.length === 0) {
+          const none = document.createElement('div');
+          none.textContent = 'No assets found';
+          none.style.color = '#6b7280';
+          none.style.marginLeft = '8px';
+          content.appendChild(none);
+        } else {
+          const ul = document.createElement('ul');
+          ul.style.margin = '6px 0 0 16px';
+          f.items.forEach((it) => {
+            const li = document.createElement('li');
+            li.textContent = it;
+            ul.appendChild(li);
+          });
+          content.appendChild(ul);
+        }
+      });
+    }
+
+    function show() {
+      renderContent();
+      backdrop.style.display = 'flex';
+      // trap focus optionally
+    }
+    function hide() {
+      backdrop.style.display = 'none';
+    }
+
+    function onToggle() {
+      if (backdrop.style.display === 'none' || backdrop.style.display === '') show();
+      else hide();
+    }
+
+    function onBackdropClick(e: MouseEvent) {
+      if (e.target === backdrop) hide();
+    }
+    backdrop.addEventListener('click', onBackdropClick);
+    closeBtn.addEventListener('click', hide);
+
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') hide();
+    }
+    window.addEventListener('keydown', onKey);
+
+    window.addEventListener('ems-toggle-assets', onToggle as EventListener);
+
+    // cleanup
+    return () => {
+      backdrop.removeEventListener('click', onBackdropClick);
+      closeBtn.removeEventListener('click', hide);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('ems-toggle-assets', onToggle as EventListener);
+      try { if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop); } catch {}
+    };
+  }, [floorSensors]);
+
   return (
-    <div ref={containerRef} style={{ position: "fixed", inset: 0, width: "100%", height: "100%", zIndex: 0 }} />
+    <>
+  <div ref={containerRef} style={{ position: "fixed", inset: 0, width: "100%", height: "100%", zIndex: 0 }} />
+      {/* Left-side sensor list removed (Assets modal used instead) */}
+      {/* Bottom-right overlay controls */}
+      <div
+        style={{
+          position: 'fixed',
+          right: 12,
+          bottom: 12,
+          zIndex: 10,
+          background: 'rgba(0,0,0,0.7)',
+          backdropFilter: 'blur(8px)',
+          WebkitBackdropFilter: 'blur(8px)',
+          border: '1px solid rgba(255,255,255,0.06)',
+          borderRadius: 8,
+          padding: '10px 12px',
+          boxShadow: '0 6px 30px rgba(2,6,23,0.5)',
+          fontFamily: 'system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif',
+          fontSize: 13,
+          color: '#ffffff',
+          userSelect: 'none',
+        }}
+      >
+        <div style={{ fontWeight: 600, marginBottom: 6, color: '#fff' }}>Sensor visibility</div>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4, cursor: 'pointer', color: '#fff' }}>
+          <input style={{ accentColor: '#fff' }} type="checkbox" checked={showAQS} onChange={(e) => setShowAQS(e.target.checked)} />
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span style={{ width: 10, height: 10, background: '#00c853', borderRadius: 2, display: 'inline-block' }} />
+            AirQualitySensor
+          </span>
+        </label>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', color: '#fff' }}>
+          <input style={{ accentColor: '#fff' }} type="checkbox" checked={showDPM} onChange={(e) => setShowDPM(e.target.checked)} />
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span style={{ width: 10, height: 10, background: '#2962ff', borderRadius: 2, display: 'inline-block' }} />
+            DigitalPowerMeter & EnergyMeterLine
+          </span>
+        </label>
+      </div>
+    </>
   );
 }
