@@ -402,21 +402,31 @@ export default function OverlayPanel(): React.ReactElement {
 
   // Zones and helpers declared before any memo that uses them
   type Zone = { name: string; floor: number };
-  const zones: Zone[] = useMemo(
-    () => [
-      { name: 'OpenOffice', floor: 4 },
-      { name: 'Meeting A', floor: 3 },
-      { name: 'Meeting B', floor: 2 },
-      { name: 'Lobby', floor: 1 },
-      { name: 'Server Room', floor: 5 },
-      { name: 'Pantry', floor: 3 },
-      { name: 'Cafeteria', floor: 1 },
-      { name: 'Gym', floor: 2 },
-      { name: 'Lab', floor: 2 },
-      { name: 'Executive Office', floor: 5 },
-    ],
-    []
-  );
+  // Default to a model-aligned set; will be replaced if 3D scene publishes zones
+  const [zones, setZones] = useState<Zone[]>([
+    { name: 'Lobby', floor: 1 },
+    { name: 'Lab', floor: 2 },
+    { name: 'Meeting A', floor: 3 },
+    { name: 'OpenOffice', floor: 4 },
+    { name: 'Executive Office', floor: 5 },
+  ]);
+  useEffect(() => {
+    function onZones(e: Event) {
+      const detail = (e as CustomEvent).detail as { zones?: Zone[] } | undefined;
+      if (!detail?.zones) return;
+      // Deduplicate by name; keep order from model
+      const seen = new Set<string>();
+      const clean = detail.zones.filter(z => {
+        const k = `${z.name}`;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+      if (clean.length) setZones(clean);
+    }
+    window.addEventListener('ems-zones-model', onZones as EventListener);
+    return () => window.removeEventListener('ems-zones-model', onZones as EventListener);
+  }, []);
 
   function seeded(name: string) {
     // simple deterministic pseudo-random from string
@@ -912,14 +922,33 @@ export default function OverlayPanel(): React.ReactElement {
   }, [simulateIssue]);
 
   const [activeDpm, setActiveDpm] = useState<{ id?: number; zone: string; floor?: number; meter?: 'A'|'B' } | null>(null);
+  // Track which (floor+meter) combinations have been simulated to avoid repeats
+  const [simulatedDpmKeys, setSimulatedDpmKeys] = useState<string[]>([]);
+  // When zones list changes (e.g., model sync), reset the simulated set
+  useEffect(() => { setSimulatedDpmKeys([]); }, [zones]);
+  const availableDpmKeys = useMemo(() => {
+    const floors = Array.from(new Set(zones.map(z => z.floor))).sort((a,b)=>a-b);
+    const out: string[] = [];
+    floors.forEach(f => { out.push(`F${f}-A`, `F${f}-B`); });
+    return out;
+  }, [zones]);
+  const remainingDpmKeys = useMemo(() => {
+    const sim = new Set(simulatedDpmKeys);
+    return availableDpmKeys.filter(k => !sim.has(k));
+  }, [availableDpmKeys, simulatedDpmKeys]);
+  const allDpmsSimulated = remainingDpmKeys.length === 0;
 
   function simulateRandomDpmOverload() {
-    // Pick a random zone first, then map to its floor
-    const zi = Math.floor(Math.random() * Math.max(1, zones.length));
-    const z = zones[zi];
-    const zname = z.name;
-    const floor = z.floor; // 1-based floor index expected by ThreeScene
-    const meter: 'A' | 'B' = Math.random() < 0.5 ? 'A' : 'B';
+    if (allDpmsSimulated) return;
+    // Choose an un-used (floor+meter)
+    const choiceIdx = Math.floor(Math.random() * Math.max(1, remainingDpmKeys.length));
+    const key = remainingDpmKeys[choiceIdx]; // format F{floor}-{A|B}
+    const m = key.match(/^F(\d+)-([AB])$/);
+    const floor = m ? parseInt(m[1], 10) : (zones[0]?.floor ?? 1);
+    const meter = (m ? m[2] : 'A') as 'A'|'B';
+    // Pick a representative zone on that floor for labeling
+    const zForFloor = zones.find(z => z.floor === floor) || zones[0];
+    const zname = zForFloor?.name || `L${floor}`;
     const ts = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
     const msg = `${ts} Digital meter ${meter} in ${zname} overload ≥ 2 kW`;
     setUiAlerts((prev) => [msg, ...prev].slice(0, 6));
@@ -934,6 +963,8 @@ export default function OverlayPanel(): React.ReactElement {
     setActiveDpm({ zone: zname, floor, meter });
     // Track active DPM highlight so we can auto-clear when zone power drops <= 2 kW
     setActiveDpms((prev) => [...prev, { floor, meter, zone: zname }]);
+    // Remember this (floor+meter) so we don't pick it again
+    setSimulatedDpmKeys((prev) => Array.from(new Set([...prev, `F${floor}-${meter}`])));
   }
 
   // Clicking an alert should focus the related floor if we can infer it
@@ -955,8 +986,10 @@ export default function OverlayPanel(): React.ReactElement {
   }
 
   function simulateBadAir() {
-    const zi = Math.floor(Math.random() * zones.length);
-    const zname = zones[zi].name;
+    const zi = Math.floor(Math.random() * Math.max(1, zones.length));
+    const z = zones[zi];
+    const zname = z?.name || 'Unknown';
+    const floor = z?.floor ?? 1;
     // set high CO₂ and PM₂.₅ for this zone
     const co2 = 1300 + Math.round(Math.random() * 200);
     const pm = 35 + Math.round(Math.random() * 20);
@@ -967,6 +1000,8 @@ export default function OverlayPanel(): React.ReactElement {
     const ts = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
     const msg = `${ts} IAQ high in ${zname} (CO₂ ≥1000 ppm / PM₂.₅ ≥25µg/m³)`;
     setUiAlerts((prev) => [msg, ...prev].slice(0, 6));
+    // Ask 3D to highlight the corresponding AirQualitySensor on the same floor
+    window.dispatchEvent(new CustomEvent('ems-highlight-aqs', { detail: { floor, color: 0xf59e0b } }));
   }
 
   return (
@@ -1338,19 +1373,22 @@ export default function OverlayPanel(): React.ReactElement {
           </button>
           <button
             onClick={simulateRandomDpmOverload}
+            disabled={allDpmsSimulated || availableDpmKeys.length === 0}
+            title={allDpmsSimulated ? 'All meters simulated' : ''}
             style={{
               width: '100%',
               padding: '12px',
               fontSize: 14,
               borderRadius: 8,
-              background: '#ef4444',
+              background: allDpmsSimulated ? 'rgba(239,68,68,0.4)' : '#ef4444',
               color: '#fff',
               border: 'none',
-              cursor: 'pointer',
-                height: '120px'
+              cursor: allDpmsSimulated ? 'not-allowed' : 'pointer',
+              opacity: allDpmsSimulated ? 0.6 : 1,
+              height: '120px'
             }}
           >
-            Simulate power overload
+            {allDpmsSimulated ? 'All meters simulated' : 'Simulate power overload'}
           </button>
           <button
             onClick={() => window.dispatchEvent(new CustomEvent('ems-toggle-assets'))}

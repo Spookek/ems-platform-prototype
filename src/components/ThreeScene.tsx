@@ -619,6 +619,10 @@ export default function ThreeScene(): React.ReactElement {
         const raycaster = new THREE.Raycaster();
         const mouse = new THREE.Vector2();
         const roomByFloor = ['Lobby', 'Lab', 'Meeting A', 'OpenOffice', 'Executive Office'];
+        try {
+          const modelZones = roomByFloor.map((name, i) => ({ name, floor: i + 1 }));
+          window.dispatchEvent(new CustomEvent('ems-zones-model', { detail: { zones: modelZones } }));
+        } catch {}
         function getFloorIndex(node: THREE.Object3D | null): number {
           let cur: THREE.Object3D | null = node;
           while (cur && cur.parent) {
@@ -854,6 +858,58 @@ export default function ThreeScene(): React.ReactElement {
         window.addEventListener('ems-return-default-dpm', onReturnDefaultDpm as EventListener);
         cleanupCallbacks.push(() => window.removeEventListener('ems-return-default-dpm', onReturnDefaultDpm as EventListener));
 
+        // Highlight an AirQualitySensor by id or by floor
+        function onHighlightAqs(e: Event) {
+          const detail = (e as CustomEvent).detail as { id?: number; floor?: number; color?: number } | undefined;
+          const color = detail?.color ?? 0xf59e0b; // warning orange by default
+          const targets: THREE.Object3D[] = [];
+          if (detail?.floor) {
+            const floorIdx = Math.max(0, detail.floor - 1);
+            const floorNode = floorsGroup.children[floorIdx];
+            if (floorNode) {
+              floorNode.traverse((obj) => {
+                const nm = (obj.name || '').toLowerCase();
+                if (nm.includes('airqualitysensor')) targets.push(obj);
+              });
+            }
+          }
+          if (targets.length === 0) {
+            // fallback to id mapping across all AQS nodes
+            const id = detail?.id ?? 1;
+            if (aqsNodes.length === 0) return;
+            const idx = Math.max(0, (id - 1) % aqsNodes.length);
+            targets.push(aqsNodes[idx]);
+          }
+          targets.forEach((n) => { try { highlightNode(n, color); } catch {} });
+        }
+        window.addEventListener('ems-highlight-aqs', onHighlightAqs as EventListener);
+        cleanupCallbacks.push(() => window.removeEventListener('ems-highlight-aqs', onHighlightAqs as EventListener));
+
+        // Restore AQS materials (by id or floor)
+        function onReturnDefaultAqs(e: Event) {
+          const detail = (e as CustomEvent).detail as { id?: number; floor?: number } | undefined;
+          const targets: THREE.Object3D[] = [];
+          if (detail?.floor) {
+            const floorIdx = Math.max(0, detail.floor - 1);
+            const floorNode = floorsGroup.children[floorIdx];
+            if (floorNode) {
+              floorNode.traverse((obj) => {
+                const nm = (obj.name || '').toLowerCase();
+                if (nm.includes('airqualitysensor')) targets.push(obj);
+              });
+            }
+          }
+          if (targets.length === 0) {
+            const id = detail?.id ?? 1;
+            if (aqsNodes.length === 0) return;
+            const idx = Math.max(0, (id - 1) % aqsNodes.length);
+            targets.push(aqsNodes[idx]);
+          }
+          targets.forEach((n) => { try { restoreNode(n); } catch {} });
+        }
+        window.addEventListener('ems-return-default-aqs', onReturnDefaultAqs as EventListener);
+        cleanupCallbacks.push(() => window.removeEventListener('ems-return-default-aqs', onReturnDefaultAqs as EventListener));
+
         // Listen for city opacity change events
         function onCityOpacity(e: Event) {
           const detail = (e as CustomEvent).detail as { value: number } | undefined;
@@ -1023,37 +1079,52 @@ export default function ThreeScene(): React.ReactElement {
   backdrop.style.display = 'none';
   backdrop.style.alignItems = 'center';
   backdrop.style.justifyContent = 'center';
-  backdrop.style.zIndex = '100';
+  // Ensure above any in-app overlays (FixedTopPlane uses zIndex 1000)
+  backdrop.style.zIndex = '2000';
   backdrop.style.backdropFilter = 'blur(8px)';
   (backdrop.style as any).WebkitBackdropFilter = 'blur(8px)';
 
   const modal = document.createElement('div');
-  modal.style.background = 'rgba(0,0,0,0.7)';
+  modal.style.background = 'rgba(15,23,42,0.85)';
   modal.style.backdropFilter = 'blur(8px)';
   (modal.style as any).WebkitBackdropFilter = 'blur(8px)';
   modal.style.borderRadius = '12px';
-  modal.style.padding = '18px';
-  modal.style.minWidth = '320px';
-  modal.style.maxWidth = '80vw';
-  modal.style.maxHeight = '80vh';
-  modal.style.overflow = 'auto';
+  modal.style.padding = '16px';
+  modal.style.minWidth = '360px';
+  modal.style.maxWidth = '86vw';
+  modal.style.maxHeight = '86vh';
+  modal.style.overflowY = 'auto';
+  modal.style.overflowX = 'hidden';
   modal.style.boxShadow = '0 20px 60px rgba(0,0,0,0.6)';
   modal.style.color = '#ffffff';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  // Apply the same custom scrollbar styling as OverlayPanel
+  (modal as any).className = ((modal as any).className || '') + ' ems-scroll';
 
     const title = document.createElement('div');
     title.textContent = 'Assets';
   title.style.fontWeight = '700';
+  title.style.fontSize = '18px';
   title.style.marginBottom = '12px';
   title.style.color = '#fff';
 
   const closeBtn = document.createElement('button');
-  closeBtn.textContent = 'Close';
+  closeBtn.textContent = '×';
+  closeBtn.setAttribute('aria-label', 'Close');
   closeBtn.style.marginLeft = '12px';
-  closeBtn.style.padding = '6px 10px';
+  closeBtn.style.width = '32px';
+  closeBtn.style.height = '32px';
+  closeBtn.style.padding = '0';
+  closeBtn.style.display = 'inline-flex';
+  closeBtn.style.alignItems = 'center';
+  closeBtn.style.justifyContent = 'center';
+  closeBtn.style.fontSize = '18px';
+  closeBtn.style.lineHeight = '1';
   closeBtn.style.background = 'transparent';
-  closeBtn.style.border = '1px solid rgba(255,255,255,0.12)';
+  closeBtn.style.border = '1px solid rgba(255,255,255,0.25)';
   closeBtn.style.color = '#fff';
-  closeBtn.style.borderRadius = '6px';
+  closeBtn.style.borderRadius = '999px';
   closeBtn.style.cursor = 'pointer';
 
     const header = document.createElement('div');
@@ -1066,11 +1137,15 @@ export default function ThreeScene(): React.ReactElement {
   const content = document.createElement('div');
   content.style.fontSize = '13px';
   content.style.color = '#ffffff';
+  content.style.display = 'grid';
+  content.style.gridTemplateColumns = 'repeat(auto-fit, minmax(240px, 1fr))';
+  content.style.gap = '12px';
 
   modal.appendChild(header);
     modal.appendChild(content);
     backdrop.appendChild(modal);
-    container.appendChild(backdrop);
+    // Append to body to escape any local stacking contexts
+    (document.body || container).appendChild(backdrop);
 
     function renderContent() {
       // clear
@@ -1083,29 +1158,39 @@ export default function ThreeScene(): React.ReactElement {
         return;
       }
       floorSensors.forEach((f) => {
+        const card = document.createElement('div');
+        card.style.border = '1px solid rgba(255,255,255,0.08)';
+        card.style.borderRadius = '10px';
+        card.style.padding = '10px 12px';
+        card.style.background = 'rgba(255,255,255,0.03)';
+
         const fTitle = document.createElement('div');
-        fTitle.textContent = `F${f.floor}`;
+        fTitle.textContent = `Floor F${f.floor} • ${f.items.length} assets`;
         fTitle.style.fontWeight = '600';
-        fTitle.style.marginTop = '8px';
-        content.appendChild(fTitle);
+        fTitle.style.marginBottom = '8px';
+        fTitle.style.color = '#e2e8f0';
+        card.appendChild(fTitle);
+
         if (f.items.length === 0) {
           const none = document.createElement('div');
           none.textContent = 'No assets found';
-          none.style.color = '#6b7280';
-          none.style.marginLeft = '8px';
-          content.appendChild(none);
+          none.style.color = '#94a3b8';
+          none.style.fontStyle = 'italic';
+          card.appendChild(none);
         } else {
           const ul = document.createElement('ul');
-          ul.style.margin = '6px 0 0 16px';
+          ul.style.margin = '0';
           ul.style.padding = '0';
           ul.style.listStyle = 'none';
+          ul.style.display = 'flex';
+          ul.style.flexDirection = 'column';
+          ul.style.gap = '6px';
           f.items.forEach((it) => {
             const li = document.createElement('li');
             li.style.display = 'flex';
             li.style.alignItems = 'center';
             li.style.justifyContent = 'space-between';
-            li.style.gap = '12px';
-            li.style.margin = '4px 0';
+            li.style.gap = '10px';
 
             const name = document.createElement('span');
             name.textContent = it;
@@ -1125,8 +1210,9 @@ export default function ThreeScene(): React.ReactElement {
             li.appendChild(status);
             ul.appendChild(li);
           });
-          content.appendChild(ul);
+          card.appendChild(ul);
         }
+        content.appendChild(card);
       });
     }
 
