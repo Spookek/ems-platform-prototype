@@ -2,6 +2,8 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 
+const COMPASS_NORTH_OFFSET_DEGREES = 0; // Rotate clockwise to align the compass
+
 // Lightweight inline charts (SVG)
 type SparklineProps = {
   data: number[];
@@ -602,7 +604,7 @@ export default function OverlayPanel(): React.ReactElement {
     if (pct <= 0.7) return asStatus('Good', '#22c55e');
     if (pct <= 0.85) return asStatus('Moderate', '#eab308');
     if (pct <= 1.0) return asStatus('Bad', '#f59e0b');
-    return asStatus('Really bad', '#ef4444');
+    return asStatus('Terrible', '#ef4444');
   }
 
   
@@ -611,14 +613,14 @@ export default function OverlayPanel(): React.ReactElement {
     if (v <= 800) return asStatus('Good', '#22c55e');
     if (v <= 1000) return asStatus('Moderate', '#eab308');
     if (v <= 1200) return asStatus('Bad', '#f59e0b');
-    return asStatus('Really bad', '#ef4444');
+    return asStatus('Terrible', '#ef4444');
   }
   function pmStatus(v: number) {
     if (v <= 10) return asStatus('Excellent', '#10b981');
     if (v <= 15) return asStatus('Good', '#22c55e');
     if (v <= 25) return asStatus('Moderate', '#eab308');
     if (v <= 35) return asStatus('Bad', '#f59e0b');
-    return asStatus('Really bad', '#ef4444');
+    return asStatus('Terrible', '#ef4444');
   }
 
   // Aggregate IAQ score status helper (0..100; higher is better)
@@ -627,7 +629,7 @@ export default function OverlayPanel(): React.ReactElement {
     if (score >= 70) return asStatus('Good', '#22c55e');
     if (score >= 55) return asStatus('Moderate', '#eab308');
     if (score >= 40) return asStatus('Bad', '#f59e0b');
-    return asStatus('Really bad', '#ef4444');
+    return asStatus('Terrible', '#ef4444');
   }
 
   // (zones and helpers declared above)
@@ -998,6 +1000,9 @@ export default function OverlayPanel(): React.ReactElement {
           </svg>
           <span>{sgLocation}</span>
         </div>
+
+
+
         <div style={{ opacity: 0.95, display: 'flex', gap: 12, alignItems: 'center' }}>
           <div>{sgTime ? `${sgTime} SGT` : '-'}</div>
           <div style={{ fontSize: 13, opacity: 0.9 }}>
@@ -1017,6 +1022,8 @@ export default function OverlayPanel(): React.ReactElement {
           </div>
         </div>
       </div>
+
+     
 
       <aside className="ems-scroll"
         style={{
@@ -1045,11 +1052,11 @@ export default function OverlayPanel(): React.ReactElement {
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             {/* <Pill>Site ▾</Pill>
             <Pill>Today ▾</Pill> */}
-            <Pill color="rgba(16,185,129,0.18)" text="#d1fae5">
+            {/* <Pill color="rgba(16,185,129,0.18)" text="#d1fae5">
               <Dot color={overallStatus === '⛔' ? '#ef4444' : overallStatus === '⚠️' ? '#f59e0b' : '#10b981'} />
               <span style={{ color: '#ecfeff' }}>Status</span>
               <span style={{ opacity: 0.9 }}>{overallStatus}</span>
-            </Pill>
+            </Pill> */}
           </div>
           <div style={{ fontSize: 12, color: '#cbd5e1' }}>Last sync {lastSync}</div>
         </div>
@@ -1161,7 +1168,7 @@ export default function OverlayPanel(): React.ReactElement {
               const pmSpikeIdx = seriesP.map((v, i) => ({ v, i })).filter(o => o.v > 25).map(o => o.i);
               const stC = co2Status(z.co2);
               const stP = pmStatus(z.pm25);
-              const statusRank = (s: string) => ({ 'Excellent': 0, 'Good': 1, 'Moderate': 2, 'Bad': 3, 'Really bad': 4 }[s] ?? 2);
+              const statusRank = (s: string) => ({ 'Excellent': 0, 'Good': 1, 'Moderate': 2, 'Bad': 3, 'Terrible': 4 }[s] ?? 2);
               const worse = statusRank(stC.label) >= statusRank(stP.label) ? stC : stP;
               return (
                 <div
@@ -1182,14 +1189,14 @@ export default function OverlayPanel(): React.ReactElement {
                           <span>CO₂</span>
                           <span>{z.co2} ppm</span>
                         </div>
-                        {(() => { const st = co2Status(z.co2); const idx = { 'Excellent': 0, 'Good': 1, 'Moderate': 2, 'Bad': 3, 'Really bad': 4 }[st.label] ?? 2; return (
+                        {(() => { const st = co2Status(z.co2); const idx = { 'Excellent': 0, 'Good': 1, 'Moderate': 2, 'Bad': 3, 'Terrible': 4 }[st.label] ?? 2; return (
                           <input type="range" min={0} max={4} step={1} readOnly value={idx} style={{ width: '100%', accentColor: st.color as any }} />
                         ); })()}
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: '#cbd5e1' }}>
                           <span>PM₂.₅</span>
                           <span>{z.pm25} µg/m³</span>
                         </div>
-                        {(() => { const st = pmStatus(z.pm25); const idx = { 'Excellent': 0, 'Good': 1, 'Moderate': 2, 'Bad': 3, 'Really bad': 4 }[st.label] ?? 2; return (
+                        {(() => { const st = pmStatus(z.pm25); const idx = { 'Excellent': 0, 'Good': 1, 'Moderate': 2, 'Bad': 3, 'Terrible': 4 }[st.label] ?? 2; return (
                           <input type="range" min={0} max={4} step={1} readOnly value={idx} style={{ width: '100%', accentColor: st.color as any }} />
                         ); })()}
                       </div>
@@ -1277,42 +1284,7 @@ export default function OverlayPanel(): React.ReactElement {
         </div>
       </aside>
 
-      {/* Right-side City style panel (stacked above simulations) */}
-      <aside
-        style={{
-          position: 'fixed',
-          right: 18,
-          bottom: 290,
-          width: 300,
-          maxWidth: '38vw',
-          background: 'rgba(0,0,0,0.7)',
-          backdropFilter: 'blur(8px)',
-          WebkitBackdropFilter: ('blur(8px)' as any),
-          border: '1px solid rgba(255,255,255,0.06)',
-          boxShadow: '0 12px 40px rgba(0,0,0,0.6)',
-          borderRadius: 12,
-          padding: 16,
-          zIndex: 41,
-          color: '#fff',
-          fontFamily: "Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial",
-        }}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div style={{ fontSize: 13, fontWeight: 600 }}>City style</div>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button
-              onClick={() => setCityWhite((v) => !v)}
-              style={{ padding: '8px 12px', background: 'transparent', border: '1px solid rgba(255,255,255,0.12)', color: '#fff', borderRadius: 8 }}
-            >
-              {cityWhite ? 'Colored' : 'White'}
-            </button>
-          </div>
-        </div>
-
-        
-      </aside>
-
-      {/* Right-side quick access: simulations + Assets (match panel styling) */}
+      {/* Right-side quick actions: merged into a single 2x2 grid */}
       <aside
         style={{
           position: "fixed",
@@ -1329,59 +1301,73 @@ export default function OverlayPanel(): React.ReactElement {
           padding: 16,
           zIndex: 40,
           fontFamily: "Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial",
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 10,
           color: '#fff'
         }}
       >
-        <button
-          onClick={simulateBadAir}
-          style={{
-            width: '100%',
-            padding: '10px 12px',
-            fontSize: 14,
-            borderRadius: 8,
-            background: '#f59e0b',
-            color: '#111827',
-            border: 'none',
-            cursor: 'pointer',
-            marginBottom: 10
-          }}
-        >
-          Simulate bad air
-        </button>
-        <button
-          onClick={simulateRandomDpmOverload}
-          style={{
-            width: '100%',
-            padding: '10px 12px',
-            fontSize: 14,
-            borderRadius: 8,
-            background: '#ef4444',
-            color: '#fff',
-            border: 'none',
-            cursor: 'pointer',
-            marginBottom: 10
-          }}
-        >
-          Simulate power overload
-        </button>
-        <button
-          onClick={() => window.dispatchEvent(new CustomEvent('ems-toggle-assets'))}
-          style={{
-            width: '100%',
-            padding: '18px 20px',
-            fontSize: 16,
-            borderRadius: 10,
-            background: '#111827',
-            color: '#fff',
-            border: 'none',
-            cursor: 'pointer'
-          }}
-        >
-          Assets
-        </button>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+          <button
+            onClick={() => setCityWhite((v) => !v)}
+            style={{
+              width: '100%',
+              padding: '12px',
+              fontSize: 14,
+              borderRadius: 8,
+              background: 'transparent',
+              color: '#fff',
+              border: '1px solid rgba(255,255,255,0.12)',
+              cursor: 'pointer',
+              height: '120px'
+            }}
+          >
+            City: {cityWhite ? 'White' : 'Colored'}
+          </button>
+          <button
+            onClick={simulateBadAir}
+            style={{
+              width: '100%',
+              padding: '12px',
+              fontSize: 14,
+              borderRadius: 8,
+              background: '#f59e0b',
+              color: '#111827',
+              border: 'none',
+              cursor: 'pointer'
+            }}
+          >
+            Simulate bad air
+          </button>
+          <button
+            onClick={simulateRandomDpmOverload}
+            style={{
+              width: '100%',
+              padding: '12px',
+              fontSize: 14,
+              borderRadius: 8,
+              background: '#ef4444',
+              color: '#fff',
+              border: 'none',
+              cursor: 'pointer',
+                height: '120px'
+            }}
+          >
+            Simulate power overload
+          </button>
+          <button
+            onClick={() => window.dispatchEvent(new CustomEvent('ems-toggle-assets'))}
+            style={{
+              width: '100%',
+              padding: '12px',
+              fontSize: 14,
+              borderRadius: 8,
+              background: '#111827',
+              color: '#fff',
+              border: 'none',
+              cursor: 'pointer'
+            }}
+          >
+            Assets
+          </button>
+        </div>
       </aside>
     </>
   );

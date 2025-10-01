@@ -31,6 +31,8 @@ export default function ThreeScene(): React.ReactElement {
     // @ts-ignore - present in three r160+
     renderer.outputColorSpace = (THREE as any).SRGBColorSpace ?? (THREE as any).LinearSRGBColorSpace ?? renderer.outputColorSpace;
     container.appendChild(renderer.domElement);
+    // Track dynamic cleanup callbacks (e.g., event listeners added after async loads)
+    const cleanupCallbacks: Array<() => void> = [];
     // Tooltip DOM for sensor hover labels
     const tip = document.createElement('div');
     tip.style.position = 'fixed';
@@ -65,6 +67,26 @@ export default function ThreeScene(): React.ReactElement {
   // allow zooming much closer to the subject
   controls.minDistance = 0.5;
   controls.maxDistance = 80;
+
+    // Broadcast camera orientation/target so overlays can follow view changes
+    const dispatchCameraOrient = () => {
+      try {
+        const detail = {
+          position: camera.position.toArray() as [number, number, number],
+          target: (controls as any).target
+            ? (controls as any).target.toArray()
+            : ([0, 0, 0] as [number, number, number]),
+          fov: camera.fov,
+        };
+        window.dispatchEvent(new CustomEvent("ems-camera-orient", { detail }));
+      } catch {}
+    };
+    controls.addEventListener("change", dispatchCameraOrient);
+    cleanupCallbacks.push(() =>
+      controls.removeEventListener("change", dispatchCameraOrient)
+    );
+    // Initial sync
+    dispatchCameraOrient();
 
     // Lights
     const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 0.8);
@@ -101,8 +123,7 @@ export default function ThreeScene(): React.ReactElement {
   let targetRefDepth = 1; // reference |viewZ| captured when target is set; used to scale radius with distance
   let cutGapView = 1; // gap along view dir starting at target towards camera (prevents cutting right at the model)
 
-  // Track dynamic cleanup callbacks (e.g., event listeners added after async loads)
-  const cleanupCallbacks: Array<() => void> = [];
+  // (moved cleanupCallbacks declaration earlier to avoid TDZ)
 
   // Listen early for cutout radius changes to avoid missing initial UI dispatch
   function onCutRadiusEarly(e: Event) {
