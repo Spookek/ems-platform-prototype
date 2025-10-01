@@ -616,7 +616,12 @@ export default function OverlayPanel(): React.ReactElement {
     if (pct <= 1.0) return asStatus('Bad', '#f59e0b');
     return asStatus('Terrible', '#ef4444');
   }
-
+  // Energy cost calcs (SGD $0.298 per kWh)
+  const COST_RATE_SGD_PER_KWH = 0.298;
+  const costNowPerHour = kwNow * COST_RATE_SGD_PER_KWH;
+  const costToday = roomsTodayKWh * COST_RATE_SGD_PER_KWH;
+  const fmtSGD = (n: number) => `S$${n.toFixed(2)}`;
+  
   
   function co2Status(v: number) {
     if (v <= 600) return asStatus('Excellent', '#10b981');
@@ -1109,6 +1114,7 @@ export default function OverlayPanel(): React.ReactElement {
               ); })()}
             </div>
             <div style={{ fontSize: 22, fontWeight: 700, marginTop: 2 }}>{kwNow.toFixed(1)} kW</div>
+            <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 2 }}>≈ {fmtSGD(costNowPerHour)}/hr @ S$0.298/kWh</div>
             <div style={{ marginTop: 8 }}>
               <Sparkline
                 data={powerSeries}
@@ -1132,6 +1138,7 @@ export default function OverlayPanel(): React.ReactElement {
               <div style={{ fontSize: 12, color: '#cbd5e1' }}>Total Energy Consumption</div>
             </div>
             <div style={{ fontSize: 22, fontWeight: 700, marginTop: 2 }}>{fmtNum(roomsTodayKWh)} kWh</div>
+            <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 2 }}>Cost Today ≈ {fmtSGD(costToday)}</div>
             <div style={{ marginTop: 8 }}>
               <Sparkline
                 data={totalEnergySeries}

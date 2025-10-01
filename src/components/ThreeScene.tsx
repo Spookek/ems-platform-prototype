@@ -109,8 +109,23 @@ export default function ThreeScene(): React.ReactElement {
     const siteGroup = new THREE.Group();
     scene.add(siteGroup);
 
-  const loader = new GLTFLoader();
-  const texLoader = new THREE.TextureLoader();
+  // Global loading manager to report progress to the UI
+  const manager = new THREE.LoadingManager();
+  try {
+    manager.onStart = () => {
+      window.dispatchEvent(new CustomEvent('ems-loading-start'));
+    };
+    manager.onProgress = (_url, itemsLoaded, itemsTotal) => {
+      window.dispatchEvent(new CustomEvent('ems-loading-progress', {
+        detail: { loaded: itemsLoaded, total: itemsTotal, ratio: itemsTotal ? itemsLoaded / itemsTotal : 0 }
+      }));
+    };
+    manager.onLoad = () => {
+      window.dispatchEvent(new CustomEvent('ems-loading-done'));
+    };
+  } catch {}
+  const loader = new GLTFLoader(manager);
+  const texLoader = new THREE.TextureLoader(manager);
   // Energy line resources
   let energyTex: THREE.Texture | null = null;
   let energyMat: THREE.MeshBasicMaterial | null = null;
