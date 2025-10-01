@@ -689,7 +689,8 @@ export default function ThreeScene(): React.ReactElement {
             else if (nm.includes('digitalpowermeterb')) typeLabel = 'DigitalPowerMeterB';
             else typeLabel = 'DigitalPowerMeter';
           }
-          tip.textContent = `${typeLabel} in ${floorName}`;
+          const clickHint = sr.kind === 'DPM' ? ' (Click to see details)' : '';
+          tip.textContent = `${typeLabel} in ${floorName}${clickHint}`;
           tip.style.left = `${e.clientX + 12}px`;
           tip.style.top = `${e.clientY + 12}px`;
           tip.style.display = 'block';
@@ -702,6 +703,104 @@ export default function ThreeScene(): React.ReactElement {
           renderer.domElement.removeEventListener('mouseleave', onPointerLeave);
           try { if (tip && tip.parentNode) tip.parentNode.removeChild(tip); } catch {}
         });
+
+        // Click handler: show DigitalPowerMeter info popup
+        let meterPopup: HTMLDivElement | null = null;
+        const closeMeterPopup = () => {
+          if (meterPopup && meterPopup.parentNode) meterPopup.parentNode.removeChild(meterPopup);
+          meterPopup = null;
+        };
+        const onClick = (e: MouseEvent) => {
+          const rect = container.getBoundingClientRect();
+          mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+          raycaster.setFromCamera(mouse, camera);
+          const hits = raycaster.intersectObjects(dpmNodes, true);
+          if (!hits.length) { closeMeterPopup(); return; }
+          let root: THREE.Object3D | null = null;
+          for (const h of hits) {
+            let cur: THREE.Object3D | null = h.object;
+            while (cur) {
+              if (dpmNodes.includes(cur)) { root = cur; break; }
+              cur = cur.parent as THREE.Object3D | null;
+            }
+            if (root) break;
+          }
+          if (!root) return;
+          const floorIdx = getFloorIndex(root);
+          const floor = floorIdx >= 0 ? floorIdx + 1 : 1;
+          const nm = (root.name || '').toLowerCase();
+          const meter: 'A'|'B' | undefined = nm.includes('digitalpowermetera') ? 'A' : nm.includes('digitalpowermeterb') ? 'B' : undefined;
+
+          // Build popup
+          if (!meterPopup) meterPopup = document.createElement('div');
+          meterPopup.style.position = 'fixed';
+          meterPopup.style.zIndex = '2200';
+          meterPopup.style.background = 'rgba(2,6,23,0.92)';
+          meterPopup.style.backdropFilter = 'blur(8px)';
+          (meterPopup.style as any).WebkitBackdropFilter = 'blur(8px)';
+          meterPopup.style.border = '1px solid rgba(255,255,255,0.08)';
+          meterPopup.style.borderRadius = '10px';
+          meterPopup.style.boxShadow = '0 12px 40px rgba(0,0,0,0.6)';
+          meterPopup.style.padding = '12px';
+          meterPopup.style.minWidth = '260px';
+          meterPopup.style.color = '#e5e7eb';
+          meterPopup.style.fontFamily = "Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial";
+          meterPopup.innerHTML = '';
+          const x = e.clientX + 12;
+          const y = e.clientY + 12;
+          meterPopup.style.left = `${Math.min(window.innerWidth - 300, x)}px`;
+          meterPopup.style.top = `${Math.min(window.innerHeight - 180, y)}px`;
+          const header = document.createElement('div');
+          header.style.display = 'flex';
+          header.style.justifyContent = 'space-between';
+          header.style.alignItems = 'center';
+          const title = document.createElement('div');
+          title.textContent = `Digital Power Meter ${meter ?? ''}`.trim();
+          title.style.fontWeight = '700';
+          const closeBtn = document.createElement('button');
+          closeBtn.textContent = '×';
+          closeBtn.setAttribute('aria-label', 'Close');
+          closeBtn.style.width = '28px';
+          closeBtn.style.height = '28px';
+          closeBtn.style.borderRadius = '999px';
+          closeBtn.style.border = '1px solid rgba(255,255,255,0.2)';
+          closeBtn.style.background = 'transparent';
+          closeBtn.style.color = '#e5e7eb';
+          closeBtn.style.cursor = 'pointer';
+          closeBtn.onclick = closeMeterPopup;
+          header.appendChild(title);
+          header.appendChild(closeBtn);
+          const body = document.createElement('div');
+          body.style.marginTop = '8px';
+          body.style.fontSize = '13px';
+          const l1 = document.createElement('div'); l1.textContent = `Floor: F${floor}`;
+          const l2 = document.createElement('div'); l2.textContent = `Status: Loading…`;
+          const l3 = document.createElement('div'); l3.textContent = `Now: — kW (—/hr)`;
+          body.appendChild(l1); body.appendChild(l2); body.appendChild(l3);
+          meterPopup.appendChild(header);
+          meterPopup.appendChild(body);
+          (document.body || container).appendChild(meterPopup);
+
+          // One-time reply listener
+          const once = (ev: Event) => {
+            const detail = (ev as CustomEvent).detail as any;
+            if (!detail) return;
+            if (detail.floor !== floor) return;
+            if (meter && detail.meter && detail.meter !== meter) return;
+            const kw = typeof detail.kw === 'number' ? detail.kw : undefined;
+            const costHr = typeof detail.costPerHour === 'number' ? detail.costPerHour : undefined;
+            const status = detail.status || (kw && kw > 2 ? 'Overload' : 'Normal');
+            l2.textContent = `Status: ${status}`;
+            if (kw !== undefined && costHr !== undefined) l3.textContent = `Now: ${kw.toFixed(2)} kW (${detail.currency || 'S$'}${costHr.toFixed(2)}/hr)`;
+            window.removeEventListener('ems-reply-dpm', once as EventListener);
+          };
+          window.addEventListener('ems-reply-dpm', once as EventListener);
+          // Ask Overlay for meter data
+          window.dispatchEvent(new CustomEvent('ems-query-dpm', { detail: { floor, meter } }));
+        };
+        renderer.domElement.addEventListener('click', onClick);
+        cleanupCallbacks.push(() => { try { renderer.domElement.removeEventListener('click', onClick); } catch {}; closeMeterPopup(); });
 
         const highlighted = new Set<number>();
         function highlightNode(root: THREE.Object3D, color: number) {

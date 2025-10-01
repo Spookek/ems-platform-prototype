@@ -622,6 +622,23 @@ export default function OverlayPanel(): React.ReactElement {
   const costToday = roomsTodayKWh * COST_RATE_SGD_PER_KWH;
   const fmtSGD = (n: number) => `S$${n.toFixed(2)}`;
   
+  // Respond to meter info queries from 3D scene and reply with current kW and cost
+  useEffect(() => {
+    function onQuery(ev: Event) {
+      const detail = (ev as CustomEvent).detail as { floor?: number; meter?: 'A'|'B' } | undefined;
+      if (!detail) return;
+      const floor = detail.floor ?? zones[0]?.floor ?? 1;
+      const z = zones.find((zz) => zz.floor === floor) || zones[0];
+      const snap = zonesAll.find((s) => s.name === z?.name);
+      const kw = typeof snap?.kw === 'number' ? snap!.kw : 1.2;
+      const costPerHour = kw * COST_RATE_SGD_PER_KWH;
+      const status = kw > 2 ? 'Overload' : 'Normal';
+      window.dispatchEvent(new CustomEvent('ems-reply-dpm', { detail: { floor, meter: detail.meter, zone: z?.name, kw, costPerHour, currency: 'S$', status, ts: Date.now() } }));
+    }
+    window.addEventListener('ems-query-dpm', onQuery as EventListener);
+    return () => window.removeEventListener('ems-query-dpm', onQuery as EventListener);
+  }, [zones, zonesAll]);
+
   
   function co2Status(v: number) {
     if (v <= 600) return asStatus('Excellent', '#10b981');
