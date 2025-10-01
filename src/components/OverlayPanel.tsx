@@ -278,6 +278,26 @@ export default function OverlayPanel(): React.ReactElement {
   const [cityOpacity, setCityOpacity] = useState(1);
   const [cityGrey, setCityGrey] = useState(false);
   const [cityWhite, setCityWhite] = useState(true); // default to white style per request
+
+  // Mobile drawers state
+  const [isMobile, setIsMobile] = useState(false);
+  const [leftOpen, setLeftOpen] = useState(false);
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const hasAlerts = uiAlerts.length > 0;
+  useEffect(() => {
+    const update = () => setIsMobile(window.innerWidth <= 768);
+    update();
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, []);
+  // When revealing the Overview (left drawer) on mobile, close other drawers
+  useEffect(() => {
+    if (isMobile && leftOpen) {
+      if (alertsOpen) setAlertsOpen(false);
+      if (quickOpen) setQuickOpen(false);
+    }
+  }, [isMobile, leftOpen]);
   const [cutRadius, setCutRadius] = useState(480); // default reveal cutout radius to 480px
   const [panLocked, setPanLocked] = useState(true);
   const [selectedFloor, setSelectedFloor] = useState<number | 'all'>('all');
@@ -1130,25 +1150,39 @@ export default function OverlayPanel(): React.ReactElement {
       <aside className="ems-scroll"
         style={{
           position: "fixed",
-          left: 18,
-          top: 64,
-          width: "min(420px, 46vw)",
-          maxWidth: "96vw",
+          left: isMobile ? 0 : 18,
+          top: isMobile ? 0 : 64,
+          width: isMobile ? '100vw' : "min(420px, 46vw)",
+          maxWidth: isMobile ? '100vw' : "96vw",
+          height: isMobile ? '100vh' : 'auto',
           background: "rgba(0,0,0,0.7)",
           backdropFilter: 'blur(8px)',
           WebkitBackdropFilter: ('blur(8px)' as any),
           border: '1px solid rgba(255,255,255,0.06)',
           boxShadow: "0 12px 40px rgba(0,0,0,0.6)",
-          borderRadius: 12,
+          borderRadius: isMobile ? 0 : 12,
           padding: 16,
-          zIndex: 40,
+          zIndex: isMobile ? 3000 : 40,
           color: '#fff',
-          maxHeight: 'calc(100vh - 96px)',
+          maxHeight: isMobile ? '100vh' : 'calc(100vh - 96px)',
           overflowY: 'auto',
           overflowX: 'hidden',
           fontFamily: "Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial",
+          display: isMobile && !leftOpen ? 'none' : 'block',
         }}
       >
+        {isMobile ? (
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+            <div style={{ fontSize: 13, color: '#cbd5e1' }}>Overview</div>
+            <button
+              aria-label="Close"
+              onClick={() => setLeftOpen(false)}
+              style={{ width: 32, height: 32, borderRadius: 999, border: '1px solid rgba(255,255,255,0.2)', background: 'transparent', color: '#e5e7eb', cursor: 'pointer' }}
+            >
+              ×
+            </button>
+          </div>
+        ) : null}
         {/* Top status/filter bar (minimal) */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -1401,10 +1435,10 @@ export default function OverlayPanel(): React.ReactElement {
       <aside
         style={{
           position: 'fixed',
-          right: 18,
-          top: 64,
-          width: 300,
-          maxWidth: '38vw',
+          right: isMobile ? 0 : 18,
+          top: isMobile ? (alertsOpen ? 105 : 0) : 64,
+          width: isMobile ? '92vw' : 300,
+          maxWidth: isMobile ? '92vw' : '38vw',
           background: 'rgba(0,0,0,0.7)',
           backdropFilter: 'blur(8px)',
           WebkitBackdropFilter: ('blur(8px)' as any),
@@ -1412,12 +1446,20 @@ export default function OverlayPanel(): React.ReactElement {
           boxShadow: '0 12px 40px rgba(0,0,0,0.6)',
           borderRadius: 12,
           padding: 16,
-          zIndex: 42,
+          zIndex: isMobile ? 3000 : 42,
           color: '#fff',
           fontFamily: "Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial",
+          display: isMobile && !alertsOpen ? 'none' : 'block',
         }}
       >
-        <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>Alerts</div>
+        {isMobile ? (
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>Alerts</div>
+            <button aria-label="Close" onClick={() => setAlertsOpen(false)} style={{ width: 28, height: 28, borderRadius: 999, border: '1px solid rgba(255,255,255,0.2)', background: 'transparent', color: '#e5e7eb', cursor: 'pointer' }}>×</button>
+          </div>
+        ) : (
+          <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>Alerts</div>
+        )}
         <div style={{ display: 'grid', gap: 8, fontSize: 13 }}>
           {uiAlerts.map((a, idx) => (
             <div key={idx} onClick={() => onAlertClick(a)} style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }} title="Show affected floor">
@@ -1432,10 +1474,10 @@ export default function OverlayPanel(): React.ReactElement {
       <aside
         style={{
           position: "fixed",
-          right: 18,
-          bottom: 18,
-          width: 300,
-          maxWidth: "38vw",
+          right: isMobile ? 0 : 18,
+          bottom: isMobile ? (quickOpen ? 155 : 0) : 18,
+          width: isMobile ? '92vw' : 300,
+          maxWidth: isMobile ? '92vw' : "38vw",
           background: 'rgba(0,0,0,0.7)',
           backdropFilter: 'blur(8px)',
           WebkitBackdropFilter: ('blur(8px)' as any),
@@ -1443,11 +1485,18 @@ export default function OverlayPanel(): React.ReactElement {
           boxShadow: '0 12px 40px rgba(0,0,0,0.6)',
           borderRadius: 12,
           padding: 16,
-          zIndex: 40,
+          zIndex: isMobile ? 3000 : 40,
           fontFamily: "Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial",
-          color: '#fff'
+          color: '#fff',
+          display: isMobile && !quickOpen ? 'none' : 'block',
         }}
       >
+        {isMobile ? (
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>Quick Actions</div>
+            <button aria-label="Close" onClick={() => setQuickOpen(false)} style={{ width: 28, height: 28, borderRadius: 999, border: '1px solid rgba(255,255,255,0.2)', background: 'transparent', color: '#e5e7eb', cursor: 'pointer' }}>×</button>
+          </div>
+        ) : null}
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
           <button
             onClick={() => setCityWhite((v) => !v)}
@@ -1557,6 +1606,39 @@ export default function OverlayPanel(): React.ReactElement {
 
           
         </div>
+      ) : null}
+
+      {/* Mobile drawer toggles */}
+      {isMobile ? (
+        <>
+          {/* Left drawer toggle */}
+          <button
+            onClick={() => { setLeftOpen(true); setAlertsOpen(false); setQuickOpen(false); }}
+            aria-label="Open menu"
+            style={{ position: 'fixed', left: 12, top: 60, zIndex: 2100, width: 40, height: 40, borderRadius: 999, background: 'rgba(0,0,0,0.75)', color: '#e5e7eb', border: '1px solid rgba(255,255,255,0.18)', cursor: 'pointer' }}
+          >
+            ☰
+          </button>
+          {/* Alerts drawer toggle with red dot when alerts present */}
+          <button
+            onClick={() => setAlertsOpen((v) => !v)}
+            aria-label="Alerts"
+            style={{ position: 'fixed', right: 12, top: 60, zIndex: 2100, width: 40, height: 40, borderRadius: 999, background: 'rgba(0,0,0,0.75)', color: '#e5e7eb', border: '1px solid rgba(255,255,255,0.18)', cursor: 'pointer' }}
+          >
+            🔔
+            {hasAlerts ? (
+              <span style={{ position: 'absolute', right: 6, top: 6, width: 8, height: 8, background: '#ef4444', borderRadius: 999 }} />
+            ) : null}
+          </button>
+          {/* Quick actions drawer toggle */}
+          <button
+            onClick={() => setQuickOpen((v) => !v)}
+            aria-label="Quick actions"
+            style={{ position: 'fixed', right: 12, bottom: 100, zIndex: 2100, width: 44, height: 44, borderRadius: 999, background: 'rgba(0,0,0,0.75)', color: '#e5e7eb', border: '1px solid rgba(255,255,255,0.18)', cursor: 'pointer' }}
+          >
+            ▦
+          </button>
+        </>
       ) : null}
     </>
   );
