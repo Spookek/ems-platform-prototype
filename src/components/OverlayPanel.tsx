@@ -621,7 +621,52 @@ export default function OverlayPanel(): React.ReactElement {
   const costNowPerHour = kwNow * COST_RATE_SGD_PER_KWH;
   const costToday = roomsTodayKWh * COST_RATE_SGD_PER_KWH;
   const fmtSGD = (n: number) => `S$${n.toFixed(2)}`;
+  // Carbon emissions factor (kg CO₂e per kWh)
+  const EMISSIONS_KG_PER_KWH = 0.408;
+  const emissionsSeries = useMemo<number[]>(() => roomsPowerSeries.map((kwh) => kwh * EMISSIONS_KG_PER_KWH), [roomsPowerSeries]);
+  const emissionsTodayKg = useMemo(() => emissionsSeries.reduce((a, b) => a + b, 0), [emissionsSeries]);
   
+  // Heatmap state
+  const [showHeatmap, setShowHeatmap] = useState(false);
+  type HeatRow = { date: string; values: number[] };
+  const heatmapData = useMemo<HeatRow[]>(() => {
+    const days = 14; // last 14 days
+    const out: HeatRow[] = [];
+    const base = powerSeries.length === 24 ? powerSeries : Array.from({ length: 24 }, (_, h) => 80 + Math.max(0, Math.sin((h - 8) / 24 * Math.PI * 2)) * 200);
+    const today = new Date();
+    for (let i = days - 1; i >= 0; i--) {
+      const d = new Date(today);
+      d.setDate(today.getDate() - i);
+      const iso = d.toISOString().slice(0, 10);
+      const rand = seeded(iso);
+      const dayScale = 0.7 + rand(0, 0.6); // daily amplitude
+      const values = base.map((v, h) => {
+        // shape toward business hours with some variation
+        const hourBias = 0.85 + (h >= 8 && h <= 18 ? 0.4 : 0.0) + rand(0, 0.2);
+        const kwh = (v / 60) * dayScale * hourBias; // approximate hourly kWh
+        return Math.max(0.02, Math.round(kwh * 100) / 100);
+      });
+      out.push({ date: iso, values });
+    }
+    return out;
+  }, [powerSeries]);
+  const heatMin = useMemo(() => Math.min(...heatmapData.flatMap(r => r.values)), [heatmapData]);
+  const heatMax = useMemo(() => Math.max(...heatmapData.flatMap(r => r.values)), [heatmapData]);
+  function lerp(a: number, b: number, t: number) { return a + (b - a) * t; }
+  function hex(c: number) { return Math.max(0, Math.min(255, Math.round(c))).toString(16).padStart(2, '0'); }
+  function colorStop(t: number, c1: [number,number,number], c2: [number,number,number]) {
+    return `#${hex(lerp(c1[0], c2[0], t))}${hex(lerp(c1[1], c2[1], t))}${hex(lerp(c1[2], c2[2], t))}`;
+  }
+  function heatColor(v: number) {
+    const t = heatMax <= heatMin ? 0 : (v - heatMin) / (heatMax - heatMin);
+    // gradient: light yellow -> orange -> red
+    const a: [number,number,number] = [254, 249, 195]; // #fef9c3
+    const b: [number,number,number] = [245, 158, 11];  // #f59e0b
+    const c: [number,number,number] = [220, 38, 38];   // #dc2626
+    if (t < 0.5) return colorStop(t / 0.5, a, b);
+    return colorStop((t - 0.5) / 0.5, b, c);
+  }
+
   // Respond to meter info queries from 3D scene and reply with current kW and cost
   useEffect(() => {
     function onQuery(ev: Event) {
@@ -1151,8 +1196,22 @@ export default function OverlayPanel(): React.ReactElement {
 
           {/* Total Energy Consumption (Today) */}
           <div style={{ border: '1px solid rgba(255,255,255,0.06)', borderRadius: 12, padding: 12 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
               <div style={{ fontSize: 12, color: '#cbd5e1' }}>Total Energy Consumption</div>
+              <button
+                onClick={() => setShowHeatmap(true)}
+                style={{
+                  padding: '6px 10px',
+                  fontSize: 12,
+                  borderRadius: 6,
+                  background: 'rgba(255,255,255,0.06)',
+                  color: '#e5e7eb',
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  cursor: 'pointer'
+                }}
+              >
+                Heatmap
+              </button>
             </div>
             <div style={{ fontSize: 22, fontWeight: 700, marginTop: 2 }}>{fmtNum(roomsTodayKWh)} kWh</div>
             <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 2 }}>Cost Today ≈ {fmtSGD(costToday)}</div>
@@ -1175,6 +1234,32 @@ export default function OverlayPanel(): React.ReactElement {
           </div>
 
           <div style={{ fontSize: 12, color: '#cbd5e1' }}>IAQ</div>
+          {/* Carbon Emissions (derived from power) — full width above IAQ */}
+          <div style={{ border: '1px solid rgba(255,255,255,0.06)', borderRadius: 12, padding: 12, marginTop: 2 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: 12, color: '#cbd5e1' }}>Carbon Emissions (kg CO₂e)</span>
+              <Pill color="rgba(255,255,255,0.06)" text="#e5e7eb">
+                <Dot color="#f97316" />
+                <span>{emissionsTodayKg.toFixed(1)} kg Today</span>
+              </Pill>
+            </div>
+            <div style={{ marginTop: 8 }}>
+              <Sparkline
+                data={emissionsSeries}
+                width={360}
+                height={72}
+                color="#f97316"
+                yMin={0}
+                yMax={Math.max(1, Math.max(...emissionsSeries))}
+                showXTicks
+                xTickStep={6}
+                xTickLabel={(i)=>`${String(i).padStart(2,'0')}:00`}
+                bottomLabelSpace={30}
+              />
+            </div>
+            <div style={{ marginTop: 8, fontSize: 11, color: '#94a3b8' }}>Assumes grid factor {EMISSIONS_KG_PER_KWH} kg CO₂e/kWh</div>
+          </div>
+
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
 
           {/* CO2 */}
@@ -1348,7 +1433,7 @@ export default function OverlayPanel(): React.ReactElement {
         style={{
           position: "fixed",
           right: 18,
-          bottom: 64,
+          bottom: 18,
           width: 300,
           maxWidth: "38vw",
           background: 'rgba(0,0,0,0.7)',
@@ -1431,6 +1516,48 @@ export default function OverlayPanel(): React.ReactElement {
           </button>
         </div>
       </aside>
+
+      {showHeatmap ? (
+        <div
+          className="ems-scroll"
+          style={{ position: 'fixed', inset: 0, zIndex: 3000, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(4px)' }}
+          onClick={(e) => { if (e.target === e.currentTarget) setShowHeatmap(false); }}
+        >
+          <div
+            style={{ background: 'rgba(2,6,23,0.95)', color: '#e5e7eb', borderRadius: 12, border: '1px solid rgba(255,255,255,0.08)', boxShadow: '0 20px 60px rgba(0,0,0,0.6)', padding: 16, maxWidth: '94vw', width: 'min(1100px, 94vw)', maxHeight: '90vh', overflow: 'auto' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <div style={{ fontWeight: 700, fontSize: 16 }}>Power Consumption Heatmap</div>
+              <button onClick={() => setShowHeatmap(false)} aria-label="Close" style={{ width: 32, height: 32, borderRadius: 999, background: 'transparent', color: '#e5e7eb', border: '1px solid rgba(255,255,255,0.2)', cursor: 'pointer' }}>×</button>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+              <div style={{ fontSize: 12, color: '#fca5a5' }}>kWh</div>
+              <div style={{ flex: 1, height: 10, borderRadius: 999, background: 'linear-gradient(90deg,#fef9c3,#f59e0b,#dc2626)' }} />
+              <div style={{ fontSize: 12, color: '#94a3b8' }}>{heatMin.toFixed(2)}</div>
+              <div style={{ fontSize: 12, color: '#94a3b8' }}>{heatMax.toFixed(2)}</div>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '120px repeat(24, 1fr)', gap: 4, alignItems: 'center', marginBottom: 6 }}>
+              <div></div>
+              {Array.from({ length: 24 }, (_, h) => (
+                <div key={h} style={{ fontSize: 11, color: '#cbd5e1', textAlign: 'center' }}>{`${h}:00`}</div>
+              ))}
+            </div>
+            <div style={{ display: 'grid', gap: 4 }}>
+              {heatmapData.map((row) => (
+                <div key={row.date} style={{ display: 'grid', gridTemplateColumns: '120px repeat(24, 1fr)', gap: 4, alignItems: 'center' }}>
+                  <div style={{ fontSize: 12, color: '#cbd5e1' }}>{row.date}</div>
+                  {row.values.map((v, i) => (
+                    <div key={i} title={`${row.date} ${String(i).padStart(2,'0')}:00 — ${v.toFixed(2)} kWh`} style={{ height: 22, borderRadius: 4, background: heatColor(v), border: '1px solid rgba(0,0,0,0.06)' }} />
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          
+        </div>
+      ) : null}
     </>
   );
 }
